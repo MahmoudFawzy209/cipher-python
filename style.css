@@ -1073,6 +1073,17 @@ body.dark-theme .editor-header {
     flex-direction: column;
 }
 
+.sandbox-modal-content .modal-top-bar {
+    display: flex !important;
+    flex-direction: row !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    width: 100% !important;
+    direction: rtl !important;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 .sandbox-header-info {
     display: flex;
     align-items: center;
@@ -1117,7 +1128,9 @@ span.CodeMirror-nonmatchingbracket {
 }
 
 .sandbox-header-actions .run-code-btn,
-.sandbox-header-actions .terminal-btn {
+.sandbox-header-actions .terminal-btn,
+.sandbox-panel .panel-header .run-code-btn,
+.sandbox-panel .panel-header .terminal-btn {
     height: 32px;
     padding: 0 14px;
     border-radius: 8px;
@@ -2123,6 +2136,19 @@ body.admin-mode .admin-infographic-bar {
         gap: 8px !important;
     }
 
+    .sandbox-modal-content .modal-top-bar {
+        flex-direction: row !important;
+        justify-content: space-between !important;
+        align-items: center !important;
+        width: 100% !important;
+        gap: 0 !important;
+        padding-bottom: 6px !important;
+    }
+
+    .sandbox-modal-content .modal-top-bar .sandbox-title {
+        font-size: 0.95rem !important;
+    }
+
     .sandbox-header-info {
         display: flex;
         justify-content: flex-start;
@@ -2137,17 +2163,14 @@ body.admin-mode .admin-infographic-bar {
         justify-content: flex-start;
         gap: 6px;
         overflow-x: auto;
-        padding-bottom: 2px;
-        -webkit-overflow-scrolling: touch;
-    }
-        gap: 6px;
-        overflow-x: auto;
         padding-bottom: 4px;
         -webkit-overflow-scrolling: touch;
     }
 
     .sandbox-header-actions .run-code-btn,
-    .sandbox-header-actions .terminal-btn {
+    .sandbox-header-actions .terminal-btn,
+    .sandbox-panel .panel-header .run-code-btn,
+    .sandbox-panel .panel-header .terminal-btn {
         flex-shrink: 0;
     }
     

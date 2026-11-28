@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shefra-v28';
+const CACHE_NAME = 'shefra-v29';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

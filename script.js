@@ -2831,6 +2831,43 @@ function initSandboxCodeMirror() {
     sandboxCM.on('cursorActivity', () => {
         updateCursorStatus();
     });
+
+    setSandboxCursorAfterPrint();
+}
+
+// وضع مؤشر الكتابة في بداية السطر التالي بعد أمر print مباشرة
+function setSandboxCursorAfterPrint() {
+    if (sandboxCM) {
+        const val = sandboxCM.getValue();
+        const lines = val.split('\n');
+        let targetLine = -1;
+        for (let i = 0; i < lines.length; i++) {
+            if (lines[i].includes('print(') || lines[i].includes('print (')) {
+                targetLine = i + 1;
+                break;
+            }
+        }
+        if (targetLine !== -1) {
+            if (targetLine >= lines.length) {
+                sandboxCM.replaceRange('\n', { line: lines.length - 1, ch: lines[lines.length - 1].length });
+            }
+            sandboxCM.setCursor({ line: targetLine, ch: 0 });
+        } else {
+            sandboxCM.setCursor({ line: lines.length, ch: 0 });
+        }
+        sandboxCM.focus();
+    } else if (sandboxCodeEditor) {
+        const val = sandboxCodeEditor.value;
+        const printIdx = val.indexOf('print(');
+        if (printIdx !== -1) {
+            const newlineIdx = val.indexOf('\n', printIdx);
+            if (newlineIdx !== -1) {
+                const targetPos = newlineIdx + 1;
+                sandboxCodeEditor.setSelectionRange(targetPos, targetPos);
+            }
+        }
+        sandboxCodeEditor.focus();
+    }
 }
 
 function openSandboxModal() {
@@ -2844,12 +2881,10 @@ function openSandboxModal() {
         setTimeout(() => {
             if (sandboxCM) {
                 sandboxCM.refresh();
-                sandboxCM.focus();
-            } else if (sandboxCodeEditor) {
-                sandboxCodeEditor.focus();
             }
+            setSandboxCursorAfterPrint();
             updateCursorStatus();
-        }, 70);
+        }, 80);
     }
 }
 

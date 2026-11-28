@@ -439,7 +439,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css">
     <!-- ملف التنسيقات الخاص بنا -->
-    <link rel="stylesheet" href="style.css?v=28">
+    <link rel="stylesheet" href="style.css?v=29">
 </head>
 
 <body class="dark-theme">
@@ -619,24 +619,11 @@
     <!-- نافذة محرر بايثون التفاعلي الحر (Python Playground Modal) -->
     <div id="sandbox-modal" class="modal">
         <div class="modal-content sandbox-modal-content">
-            <div class="modal-top-bar">
-                <div class="sandbox-header-info">
-                    <button type="button" id="sandbox-back-btn" class="modal-back-home-btn" title="العودة">
-                        <i class="fa-solid fa-arrow-right"></i> العودة
-                    </button>
-                    <span class="sandbox-title"><i class="fa-solid fa-code"></i> Python Code Editor</span>
-                </div>
-                <div class="sandbox-header-actions" dir="ltr">
-                    <button type="button" id="sandbox-run-btn" class="run-code-btn" title="تشغيل الكود">
-                        <i class="fa-solid fa-play"></i> تشغيل الكود
-                    </button>
-                    <button type="button" id="sandbox-copy-btn" class="terminal-btn" title="نسخ الكود">
-                        <i class="fa-regular fa-copy"></i> نسخ
-                    </button>
-                    <button type="button" id="sandbox-download-btn" class="terminal-btn" title="تحميل ملف بايثون">
-                        <i class="fa-solid fa-download"></i> تحميل .py
-                    </button>
-                </div>
+            <div class="modal-top-bar sandbox-top-bar" dir="rtl">
+                <button type="button" id="sandbox-back-btn" class="modal-back-home-btn" title="العودة">
+                    <i class="fa-solid fa-arrow-right"></i> العودة
+                </button>
+                <span class="sandbox-title"><i class="fa-solid fa-code"></i> Python Code Editor</span>
             </div>
             <!-- تبويبات الهاتف للتبديل السريع بين الكود والمخرجات (Output على اليمين) -->
             <div class="mobile-editor-tabs" id="mobile-editor-tabs" dir="rtl">
@@ -646,9 +633,20 @@
             <div class="sandbox-grid" id="sandbox-grid">
                 <!-- المربع الأول: كتابة وتعديل الكود -->
                 <div class="sandbox-panel sandbox-editor-panel active-mobile-panel" id="sandbox-editor-panel">
-                    <div class="panel-header">
+                    <div class="panel-header" dir="rtl">
                         <div class="panel-header-right">
-                            <span><i class="fa-brands fa-python" style="color: #38bdf8;"></i> main.py</span>
+                            <button type="button" id="sandbox-run-btn" class="run-code-btn" title="تشغيل الكود">
+                                <i class="fa-solid fa-play"></i> تشغيل الكود
+                            </button>
+                        </div>
+                        <div class="panel-header-left" dir="ltr">
+                            <span class="editor-filename"><i class="fa-brands fa-python" style="color: #38bdf8;"></i> main.py</span>
+                            <button type="button" id="sandbox-copy-btn" class="terminal-btn" title="نسخ الكود">
+                                <i class="fa-regular fa-copy"></i> نسخ
+                            </button>
+                            <button type="button" id="sandbox-download-btn" class="terminal-btn" title="تحميل ملف بايثون">
+                                <i class="fa-solid fa-download"></i> تحميل .py
+                            </button>
                         </div>
                     </div>
                     <!-- شريط البحث والاستبدال المدمج (Find & Replace Bar) -->
@@ -671,8 +669,8 @@
                     <div class="sandbox-editor-container" dir="ltr">
                         <div id="sandbox-line-numbers" class="sandbox-line-numbers" aria-hidden="true" dir="ltr">1</div>
                         <div class="sandbox-editor-wrapper" dir="ltr">
-                            <pre id="sandbox-pre" class="sandbox-pre language-python" dir="ltr" aria-hidden="true"><code id="sandbox-highlighted-code" class="language-python" dir="ltr"># مرحباً بك في محرّر بايثون&#10;print(&quot;Hello shifra_channel&quot;)</code></pre>
-                            <textarea id="sandbox-code-editor" class="sandbox-textarea" dir="ltr" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" data-gramm="false" data-gramm_editor="false" data-enable-grammarly="false" data-lt-active="false" placeholder="# اكتب أو ألصق كود بايثون هنا..."># مرحباً بك في محرّر بايثون&#10;print(&quot;Hello shifra_channel&quot;)</textarea>
+                            <pre id="sandbox-pre" class="sandbox-pre language-python" dir="ltr" aria-hidden="true"><code id="sandbox-highlighted-code" class="language-python" dir="ltr"># مرحباً بك في محرّر بايثون&#10;print(&quot;Hello shifra_channel&quot;)&#10;</code></pre>
+                            <textarea id="sandbox-code-editor" class="sandbox-textarea" dir="ltr" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" data-gramm="false" data-gramm_editor="false" data-enable-grammarly="false" data-lt-active="false" placeholder="# اكتب أو ألصق كود بايثون هنا..."># مرحباً بك في محرّر بايثون&#10;print(&quot;Hello shifra_channel&quot;)&#10;</textarea>
                         </div>
                     </div>
                 </div>
@@ -841,7 +839,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/python-hint.min.js"></script>
     <!-- ملف الجافاسكربت الخاص بنا -->
-    <script defer src="script.js?v=28"></script>
+    <script defer src="script.js?v=29"></script>
     <!-- تسجيل وتحديث الـ Service Worker للتحميل اللحظي والتحديث الفوري -->
     <script>
         if ('serviceWorker' in navigator) {
