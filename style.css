@@ -2276,3 +2276,84 @@ body.admin-mode .admin-infographic-bar {
     direction: ltr;
     text-align: left;
 }
+
+/* =========================================================
+   تنسيقات نافذة التلميحات الذكية (Hover Tooltip) في محرر شيفرة
+   ========================================================= */
+.cm-python-tooltip {
+    position: absolute;
+    background: #181b24;
+    color: #e2e8f0;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 8px;
+    padding: 10px 14px;
+    max-width: 380px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    direction: rtl;
+    text-align: right;
+    z-index: 999999;
+    pointer-events: none;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    animation: fadeIn 0.15s ease-out;
+}
+
+.cm-python-tooltip .tooltip-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    padding-bottom: 4px;
+}
+
+.cm-python-tooltip .tooltip-name {
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: #38bdf8;
+    direction: ltr;
+}
+
+.cm-python-tooltip .tooltip-type {
+    font-size: 0.72rem;
+    background: rgba(56, 189, 248, 0.15);
+    color: #38bdf8;
+    padding: 2px 7px;
+    border-radius: 10px;
+    font-weight: 600;
+}
+
+.cm-python-tooltip .tooltip-sig {
+    margin: 6px 0;
+    padding: 4px 8px;
+    background: #0d1117;
+    border-radius: 4px;
+    direction: ltr;
+    text-align: left;
+}
+
+.cm-python-tooltip .tooltip-sig code {
+    font-family: 'Fira Code', 'Consolas', monospace;
+    font-size: 0.82rem;
+    color: #a6e3a1;
+}
+
+.cm-python-tooltip .tooltip-desc {
+    color: #cbd5e1;
+}
+
+/* خطوط الأخطاء والتحذيرات المتعرجة أسفل الكلمات */
+.cm-lint-err {
+    background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="6" height="3">%3Cpath d="m0 2.5 l2 -2 l2 2 l2 -2" fill="none" stroke="%23ef4444" stroke-width="1.2"/>%3C/svg>');
+    background-repeat: repeat-x;
+    background-position: bottom left;
+    padding-bottom: 2px;
+}
+
+.cm-lint-warn {
+    background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="6" height="3">%3Cpath d="m0 2.5 l2 -2 l2 2 l2 -2" fill="none" stroke="%23f59e0b" stroke-width="1.2"/>%3C/svg>');
+    background-repeat: repeat-x;
+    background-position: bottom left;
+    padding-bottom: 2px;
+}

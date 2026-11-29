@@ -1602,11 +1602,18 @@ if (closeTerminalBtn && codeTerminal) {
     });
 }
 
+let activeTerminalInputResolver = null;
+
 function promptTerminalInput(containerElement, promptText) {
     return new Promise((resolve) => {
+        activeTerminalInputResolver = (val) => {
+            activeTerminalInputResolver = null;
+            resolve(val !== undefined && val !== null ? val : '');
+        };
+
         if (!containerElement) {
             const val = window.prompt(promptText || 'أدخل قيمة input():');
-            return resolve(val !== null ? val : '');
+            return activeTerminalInputResolver(val !== null ? val : '');
         }
 
         const inputLine = document.createElement('div');
@@ -1656,7 +1663,11 @@ function promptTerminalInput(containerElement, promptText) {
                 containerElement.appendChild(enteredText);
                 containerElement.scrollTop = containerElement.scrollHeight;
 
-                resolve(value);
+                if (activeTerminalInputResolver) {
+                    activeTerminalInputResolver(value);
+                } else {
+                    resolve(value);
+                }
             }
         });
     });
@@ -1745,32 +1756,20 @@ const closeShortcutsModalBtn = document.getElementById('close-shortcuts-modal');
 const sandboxFontPlus = document.getElementById('sandbox-font-plus');
 const sandboxFontMinus = document.getElementById('sandbox-font-minus');
 
-// دالة إظهار إشعارات خفيفة وسريعة داخل المحرر
+// دالة إظهار إشعارات خفيفة وسريعة داخل المحرر (تم إيقاف التنبيهات لتنفيذ الاختصارات بصمت دون إزعاج)
 function showEditorToast(msg, icon = 'fa-check') {
-    let toast = document.getElementById('sandbox-editor-toast');
-    if (!toast) {
-        toast = document.createElement('div');
-        toast.id = 'sandbox-editor-toast';
-        toast.className = 'editor-toast';
-        document.body.appendChild(toast);
-    }
-    toast.innerHTML = `<i class="fa-solid ${icon}" style="color: #38bdf8;"></i> ${msg}`;
-    toast.classList.add('show');
-    clearTimeout(toast._timer);
-    toast._timer = setTimeout(() => {
-        toast.classList.remove('show');
-    }, 2500);
+    return;
 }
 
 // محرك التشخيص والتحذير الذكي للغة بايثون (Python Diagnostics & Linter) مثل إضافات VS Code
 let diagnosticTimer = null;
 let currentDiagnostic = null;
+let activeLintMarks = [];
 
 function runPythonDiagnostics() {
     clearTimeout(diagnosticTimer);
     diagnosticTimer = setTimeout(() => {
-        if (!sandboxCodeEditor) return;
-        const code = sandboxCodeEditor.value || '';
+        const code = sandboxCM ? sandboxCM.getValue() : (sandboxCodeEditor ? sandboxCodeEditor.value : '');
         if (!code.trim()) {
             currentDiagnostic = null;
             renderDiagnostics(null);
@@ -1780,13 +1779,23 @@ function runPythonDiagnostics() {
         let diag = null;
         const lines = code.split('\n');
 
-        // 1. فحص القواعد الشائعة والتحذيرات السريعة (Missing colons, Unclosed quotes)
+        // 1. فحص القواعد الشائعة والتحذيرات السريعة (Missing colons, Unclosed quotes, Typos)
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             const trimmed = line.trim();
             const lineNum = i + 1;
 
             if (trimmed.startsWith('#') || trimmed === '') continue;
+
+            // التحقق من خطأ كتابة pritn بدلاً من print
+            if (/\bpritn\s*\(/.test(trimmed)) {
+                diag = {
+                    type: 'warning',
+                    line: lineNum,
+                    message: `تنبيه: يبدو أن هناك خطأ إملائي في كتابة pritn (المقصود print)`
+                };
+                break;
+            }
 
             // التحقق من انتهاء جمل التحكم والتعريفات بنقطتين ':'
             if (/^(if|elif|else|for|while|def|class|try|except|finally|with)(\s+.*)?$/.test(trimmed) &&
@@ -1799,6 +1808,16 @@ function runPythonDiagnostics() {
                     };
                     break;
                 }
+            }
+
+            // التحقق من استخدام = بدلاً من == داخل شروط if / elif / while
+            if (/^(if|elif|while)\s+[^=!<>]=[^=]/.test(trimmed)) {
+                diag = {
+                    type: 'warning',
+                    line: lineNum,
+                    message: `تنبيه: تم استخدام '=' بدلاً من '==' للمقارنة الشرطية`
+                };
+                break;
             }
 
             // فحص علامات الاقتباس غير المغلقة في سطر واحد
@@ -1825,7 +1844,7 @@ function runPythonDiagnostics() {
         }
 
         // 2. فحص هيكلي عميق بواسطة محلل بايثون (Skulpt AST Parser) إذا كان محملاً
-        if (window.Sk && window.Sk.parse) {
+        if (!diag && window.Sk && window.Sk.parse) {
             try {
                 window.Sk.parse("<stdin>", code);
                 diag = null; // الكود سليم بنسبة 100%
@@ -1852,6 +1871,33 @@ function runPythonDiagnostics() {
 }
 
 function renderDiagnostics(diag) {
+    // إزالة الخطوط السابقة من المحرر
+    if (activeLintMarks && activeLintMarks.length > 0) {
+        activeLintMarks.forEach(m => {
+            try { m.clear(); } catch(e) {}
+        });
+        activeLintMarks = [];
+    }
+
+    // إضافة خط التحذير أو الخطأ المتعرج في CodeMirror
+    if (sandboxCM && diag && diag.line) {
+        const lineIdx = Math.max(0, diag.line - 1);
+        if (lineIdx < sandboxCM.lineCount()) {
+            const lineStr = sandboxCM.getLine(lineIdx) || '';
+            const startCh = Math.max(0, lineStr.search(/\S/));
+            const endCh = Math.max(startCh + 1, lineStr.length);
+            const markCls = diag.type === 'error' ? 'cm-lint-err' : 'cm-lint-warn';
+            try {
+                const mark = sandboxCM.markText(
+                    { line: lineIdx, ch: startCh },
+                    { line: lineIdx, ch: endCh },
+                    { className: markCls, title: diag.message }
+                );
+                activeLintMarks.push(mark);
+            } catch(e) {}
+        }
+    }
+
     if (!sandboxDiagnosticPill) return;
     
     if (!diag) {
@@ -2745,6 +2791,276 @@ if (sandboxCodeEditor) {
     });
 }
 
+// قاموس التوثيق السريع للدوال والميثودات بلغة بايثون مع شرح وظيفتها بالعربية
+const PYTHON_DOCS = {
+    // الدوال المدمجة الأساسية
+    'print': { type: 'دالة مدمجة (Built-in)', sig: 'print(*objects, sep=" ", end="\\n")', desc: 'طباعة النصوص والقيم والمتغيرات إلى شاشة المخرجات (الكونسول).' },
+    'input': { type: 'دالة مدمجة (Built-in)', sig: 'input(prompt="") -> str', desc: 'استقبال مدخلات نصية تفاعلية من المستخدم عبر لوحة المفاتيح أثناء التشغيل.' },
+    'len': { type: 'دالة مدمجة (Built-in)', sig: 'len(s) -> int', desc: 'إرجاع عدد العناصر في القائمة أو النص أو القاموس أو المصفوفة.' },
+    'range': { type: 'دالة مدمجة (Built-in)', sig: 'range(start, stop[, step])', desc: 'توليد تسلسل عددي؛ تُستخدم بكثرة مع حلقات التكرار for.' },
+    'type': { type: 'دالة مدمجة (Built-in)', sig: 'type(object) -> type', desc: 'معرفة وإرجاع نوع البيانات الخاص بالكائن أو المتغير.' },
+    'int': { type: 'دالة تحويل (Type Casting)', sig: 'int(x=0) -> int', desc: 'تحويل القيمة أو النص إلى عدد صحيح.' },
+    'float': { type: 'دالة تحويل (Type Casting)', sig: 'float(x=0.0) -> float', desc: 'تحويل القيمة أو النص إلى عدد عشري.' },
+    'str': { type: 'دالة تحويل (Type Casting)', sig: 'str(object="") -> str', desc: 'تحويل أي قيمة أو رقم إلى سلسلة نصية (String).' },
+    'bool': { type: 'دالة تحويل (Type Casting)', sig: 'bool(x=False) -> bool', desc: 'إرجاع القيمة المنطقية (True أو False).' },
+    'list': { type: 'دالة منشئ (Constructor)', sig: 'list(iterable=()) -> list', desc: 'إنشاء قائمة جديدة أو تحويل عنصر تكراري إلى قائمة.' },
+    'dict': { type: 'دالة منشئ (Constructor)', sig: 'dict(**kwargs) -> dict', desc: 'إنشاء قاموس لتخزين البيانات بصيغة مفتاح وقيمة (Key: Value).' },
+    'set': { type: 'دالة منشئ (Constructor)', sig: 'set(iterable=()) -> set', desc: 'إنشاء مجموعة من العناصر الفريدة بدون تكرار وبدون ترتيب.' },
+    'tuple': { type: 'دالة منشئ (Constructor)', sig: 'tuple(iterable=()) -> tuple', desc: 'إنشاء صف مرتب وغير قابل للتعديل (Immutable).' },
+    'sum': { type: 'دالة مدمجة (Built-in)', sig: 'sum(iterable, start=0) -> number', desc: 'حساب وإرجاع مجموع كافة الأرقام في القائمة أو الصف.' },
+    'max': { type: 'دالة مدمجة (Built-in)', sig: 'max(iterable) -> value', desc: 'إرجاع أكبر قيمة من بين العناصر المعطاة.' },
+    'min': { type: 'دالة مدمجة (Built-in)', sig: 'min(iterable) -> value', desc: 'إرجاع أصغر قيمة من بين العناصر المعطاة.' },
+    'abs': { type: 'دالة مدمجة (Built-in)', sig: 'abs(x) -> number', desc: 'إرجاع القيمة المطلقة (الموجبة دائماً) للعدد.' },
+    'round': { type: 'دالة مدمجة (Built-in)', sig: 'round(number, ndigits=None) -> number', desc: 'تقريب الرقم العشري إلى أقرب عدد صحيح أو بعدد خانات محددة.' },
+    'sorted': { type: 'دالة مدمجة (Built-in)', sig: 'sorted(iterable, reverse=False) -> list', desc: 'إرجاع قائمة جديدة مرتبة تصاعدياً أو تنازلياً من العناصر.' },
+    'enumerate': { type: 'دالة مدمجة (Built-in)', sig: 'enumerate(iterable, start=0)', desc: 'إرجاع فهرس العنصر وقيمته معاً أثناء التكرار داخل الحلقات.' },
+    'zip': { type: 'دالة مدمجة (Built-in)', sig: 'zip(*iterables)', desc: 'دمج عناصر من قوائم مختلفة في أزواج متطابقة.' },
+    'map': { type: 'دالة مدمجة (Built-in)', sig: 'map(function, iterable, ...)', desc: 'تطبيق دالة معينة على كل عنصر من عناصر المصفوفة.' },
+    'filter': { type: 'دالة مدمجة (Built-in)', sig: 'filter(function, iterable)', desc: 'تصفية واستخراج العناصر التي تحقق شرطاً معيناً.' },
+    'open': { type: 'دالة مدمجة (Built-in)', sig: 'open(file, mode="r")', desc: 'فتح ملف للقراءة أو الكتابة.' },
+
+    // ميثودات النصوص (String Methods)
+    'lower': { type: 'ميثود نصوص (str.lower)', sig: 'str.lower() -> str', desc: 'تحويل كافة أحرف النص إلى أحرف صغيرة (Lowercase).' },
+    'upper': { type: 'ميثود نصوص (str.upper)', sig: 'str.upper() -> str', desc: 'تحويل كافة أحرف النص إلى أحرف كبيرة (Uppercase).' },
+    'capitalize': { type: 'ميثود نصوص (str.capitalize)', sig: 'str.capitalize() -> str', desc: 'تحويل الحرف الأول فقط من النص إلى حرف كبير.' },
+    'title': { type: 'ميثود نصوص (str.title)', sig: 'str.title() -> str', desc: 'تحويل الحرف الأول من كل كلمة في النص إلى حرف كبير.' },
+    'strip': { type: 'ميثود نصوص (str.strip)', sig: 'str.strip([chars]) -> str', desc: 'إزالة المسافات الفارغة أو المحارف المحددة من البداية والنهاية.' },
+    'lstrip': { type: 'ميثود نصوص (str.lstrip)', sig: 'str.lstrip([chars]) -> str', desc: 'إزالة المسافات الفارغة من بداية النص جهة اليسار.' },
+    'rstrip': { type: 'ميثود نصوص (str.rstrip)', sig: 'str.rstrip([chars]) -> str', desc: 'إزالة المسافات الفارغة من نهاية النص جهة اليمين.' },
+    'split': { type: 'ميثود نصوص (str.split)', sig: 'str.split(sep=None, maxsplit=-1) -> list', desc: 'تقطيع النص إلى قائمة من الكلمات بناءً على فاصل محدد.' },
+    'join': { type: 'ميثود نصوص (str.join)', sig: 'str.join(iterable) -> str', desc: 'ربط عناصر القائمة معاً في نص واحد باستخدام الفاصل المطلوب.' },
+    'replace': { type: 'ميثود نصوص (str.replace)', sig: 'str.replace(old, new[, count]) -> str', desc: 'استبدال كلمة أو حرف بنص جديد داخل السلسلة النصية.' },
+    'find': { type: 'ميثود نصوص (str.find)', sig: 'str.find(sub[, start[, end]]) -> int', desc: 'البحث عن موقع أول ظهور لنص فرعي، ويرجع -1 إذا لم يجده.' },
+    'index': { type: 'ميثود (obj.index)', sig: 'obj.index(sub) -> int', desc: 'إرجاع موقع أول ظهور للعنصر أو النص الفرعي (ويثير خطأ إن لم يوجد).' },
+    'count': { type: 'ميثود (obj.count)', sig: 'obj.count(sub) -> int', desc: 'حساب عدد مرات تكرار العنصر أو الكلمة داخل النص أو القائمة.' },
+    'startswith': { type: 'ميثود نصوص (str.startswith)', sig: 'str.startswith(prefix) -> bool', desc: 'التحقق مما إذا كان النص يبدأ بالبادئة المحددة (True أو False).' },
+    'endswith': { type: 'ميثود نصوص (str.endswith)', sig: 'str.endswith(suffix) -> bool', desc: 'التحقق مما إذا كان النص ينتهي بالخاتمة المحددة (True أو False).' },
+    'isdigit': { type: 'ميثود نصوص (str.isdigit)', sig: 'str.isdigit() -> bool', desc: 'التحقق مما إذا كانت كافة محارف النص أرقاماً عددية.' },
+    'isalpha': { type: 'ميثود نصوص (str.isalpha)', sig: 'str.isalpha() -> bool', desc: 'التحقق مما إذا كانت كافة محارف النص حروفاً أبجدية فقط.' },
+    'isalnum': { type: 'ميثود نصوص (str.isalnum)', sig: 'str.isalnum() -> bool', desc: 'التحقق مما إذا كان النص يتكون من حروف وأرقام فقط دون رموز.' },
+    'format': { type: 'ميثود نصوص (str.format)', sig: 'str.format(*args, **kwargs) -> str', desc: 'تنسيق النصوص ودمج المتغيرات داخل الأقواس المعقوفة {}.' },
+
+    // ميثودات القوائم (List Methods)
+    'append': { type: 'ميثود قوائم (list.append)', sig: 'list.append(x)', desc: 'إضافة عنصر جديد إلى نهاية القائمة مباشرة.' },
+    'extend': { type: 'ميثود قوائم (list.extend)', sig: 'list.extend(iterable)', desc: 'توسيع القائمة بإضافة عناصر قائمة أخرى إلى نهايتها.' },
+    'insert': { type: 'ميثود قوائم (list.insert)', sig: 'list.insert(i, x)', desc: 'إدراج عنصر جديد في موقع (فهرس) محدد داخل القائمة.' },
+    'remove': { type: 'ميثود حذف (obj.remove)', sig: 'obj.remove(x)', desc: 'حذف أول ظهور للعنصر المحدد من القائمة أو المجموعة.' },
+    'pop': { type: 'ميثود استخراج (obj.pop)', sig: 'obj.pop([i]) -> item', desc: 'حذف وإرجاع العنصر من الموقع المحدد (أو العنصر الأخير تلقائياً).' },
+    'clear': { type: 'ميثود تفريغ (obj.clear)', sig: 'obj.clear()', desc: 'مسح وإفراغ كافة العناصر من القائمة أو القاموس أو المجموعة.' },
+    'sort': { type: 'ميثود ترتيب (list.sort)', sig: 'list.sort(key=None, reverse=False)', desc: 'ترتيب عناصر القائمة تصاعدياً أو تنازلياً في مكانها.' },
+    'reverse': { type: 'ميثود عكس (list.reverse)', sig: 'list.reverse()', desc: 'عكس ترتيب عناصر القائمة بالكامل في مكانها.' },
+    'copy': { type: 'ميثود نسخ (obj.copy)', sig: 'obj.copy()', desc: 'إنشاء نسخة سطحية (Shallow Copy) مستقلة من الكائن.' },
+
+    // ميثودات القواميس (Dictionary Methods)
+    'get': { type: 'ميثود قواميس (dict.get)', sig: 'dict.get(key, default=None) -> value', desc: 'جلب قيمة المفتاح بأمان دون إثارة خطأ إذا لم يكن المفتاح موجوداً.' },
+    'keys': { type: 'ميثود قواميس (dict.keys)', sig: 'dict.keys() -> dict_keys', desc: 'إرجاع عرض يحتوي على كافة مفاتيح القاموس.' },
+    'values': { type: 'ميثود قواميس (dict.values)', sig: 'dict.values() -> dict_values', desc: 'إرجاع عرض يحتوي على كافة قيم القاموس.' },
+    'items': { type: 'ميثود قواميس (dict.items)', sig: 'dict.items() -> dict_items', desc: 'إرجاع أزواج (المفتاح، القيمة) للقاموس للاستخدام في الحلقات.' },
+    'update': { type: 'ميثود قواميس (dict.update)', sig: 'dict.update([other])', desc: 'تحديث بيانات القاموس بإضافة مفاتيح وقيم من قاموس آخر.' },
+    'setdefault': { type: 'ميثود قواميس (dict.setdefault)', sig: 'dict.setdefault(key, default=None)', desc: 'إرجاع قيمة المفتاح؛ وإذا لم يوجد، يتم تعيينه بالقيمة الافتراضية.' },
+
+    // دوال الوحدات الشائعة (math / random)
+    'sqrt': { type: 'دالة رياضية (math.sqrt)', sig: 'math.sqrt(x) -> float', desc: 'حساب وإرجاع الجذر التربيعي للعدد الموجب x.' },
+    'randint': { type: 'دالة عشوائية (random.randint)', sig: 'random.randint(a, b) -> int', desc: 'توليد رقم صحيح عشوائي يقع بين a و b شاملاً الطرفين.' },
+    'choice': { type: 'دالة عشوائية (random.choice)', sig: 'random.choice(seq)', desc: 'اختيار عنصر عشوائي واحد من تسلسل أو قائمة معينة.' },
+    'shuffle': { type: 'دالة عشوائية (random.shuffle)', sig: 'random.shuffle(x)', desc: 'خلط وإعادة ترتيب عناصر القائمة عشوائياً في مكانها.' }
+};
+
+// إظهار كارت التلميحات الذكية للوظائف والميثودات عند تحريك الفأرة فوق الكلمة (Hover Card)
+function initHoverTooltips(cm) {
+    if (!cm) return;
+    let tooltip = document.getElementById('cm-python-hover-card');
+    if (!tooltip) {
+        tooltip = document.createElement('div');
+        tooltip.id = 'cm-python-hover-card';
+        tooltip.className = 'cm-python-tooltip';
+        tooltip.style.display = 'none';
+        document.body.appendChild(tooltip);
+    }
+
+    const wrapper = cm.getWrapperElement();
+    let hideTimer = null;
+
+    wrapper.addEventListener('mousemove', (e) => {
+        clearTimeout(hideTimer);
+        const pos = cm.coordsChar({ left: e.clientX, top: e.clientY });
+        if (!pos) {
+            tooltip.style.display = 'none';
+            return;
+        }
+
+        const token = cm.getTokenAt(pos);
+        if (!token || !token.string) {
+            tooltip.style.display = 'none';
+            return;
+        }
+
+        const word = token.string.trim().replace(/^[^\w]+|[^\w]+$/g, '');
+        if (!word || !PYTHON_DOCS[word]) {
+            tooltip.style.display = 'none';
+            return;
+        }
+
+        const info = PYTHON_DOCS[word];
+        tooltip.innerHTML = `
+            <div class="tooltip-header">
+                <span class="tooltip-name">${word}</span>
+                <span class="tooltip-type">${info.type}</span>
+            </div>
+            <div class="tooltip-sig"><code>${info.sig}</code></div>
+            <div class="tooltip-desc">${info.desc}</div>
+        `;
+
+        tooltip.style.left = `${e.pageX + 12}px`;
+        tooltip.style.top = `${e.pageY + 14}px`;
+        tooltip.style.display = 'block';
+    });
+
+    wrapper.addEventListener('mouseleave', () => {
+        hideTimer = setTimeout(() => {
+            tooltip.style.display = 'none';
+        }, 150);
+    });
+}
+
+// دالة تكرار السطر الحالي لأعلى أو لأسفل في CodeMirror
+function duplicateLineCM(cm, isUp) {
+    const cur = cm.getCursor();
+    const lineNum = cur.line;
+    const lineText = cm.getLine(lineNum);
+    if (isUp) {
+        cm.replaceRange(lineText + "\n", { line: lineNum, ch: 0 });
+        cm.setCursor({ line: lineNum, ch: cur.ch });
+    } else {
+        cm.replaceRange("\n" + lineText, { line: lineNum, ch: lineText.length });
+        cm.setCursor({ line: lineNum + 1, ch: cur.ch });
+    }
+}
+
+// دالة تحديد الكلمات المتطابقة التالية للتعديل المتزامن (Shift + D و Ctrl + D)
+function selectNextOccurrence(cm) {
+    let word = "";
+    if (cm.somethingSelected()) {
+        word = cm.getSelection();
+    } else {
+        const cur = cm.getCursor();
+        const token = cm.getTokenAt(cur);
+        if (token && token.string && /\w+/.test(token.string)) {
+            word = token.string;
+            cm.setSelection({ line: cur.line, ch: token.start }, { line: cur.line, ch: token.end });
+            return;
+        }
+    }
+    if (!word) return;
+
+    const selections = cm.listSelections();
+    const lastSel = selections[selections.length - 1];
+    const fromLine = lastSel ? Math.max(lastSel.anchor.line, lastSel.head.line) : 0;
+    const fromCh = lastSel ? Math.max(lastSel.anchor.ch, lastSel.head.ch) : 0;
+
+    const lineCount = cm.lineCount();
+    let found = false;
+
+    for (let l = fromLine; l < lineCount; l++) {
+        const lineText = cm.getLine(l);
+        const startIdx = (l === fromLine) ? fromCh : 0;
+        const idx = lineText.indexOf(word, startIdx);
+        if (idx !== -1) {
+            cm.addSelection({ line: l, ch: idx }, { line: l, ch: idx + word.length });
+            found = true;
+            break;
+        }
+    }
+
+    if (!found) {
+        for (let l = 0; l <= fromLine; l++) {
+            const lineText = cm.getLine(l);
+            const endIdx = (l === fromLine) ? fromCh : lineText.length;
+            const idx = lineText.indexOf(word, 0);
+            if (idx !== -1 && idx < endIdx) {
+                cm.addSelection({ line: l, ch: idx }, { line: l, ch: idx + word.length });
+                found = true;
+                break;
+            }
+        }
+    }
+}
+
+// دالة الرجوع 4 مسافات ذكية عند ضغط Backspace داخل المسافات البادئة
+function smartBackspace(cm) {
+    if (cm.somethingSelected()) {
+        cm.replaceSelection("");
+        return;
+    }
+    const cur = cm.getCursor();
+    const line = cm.getLine(cur.line);
+    const beforeCursor = line.slice(0, cur.ch);
+    if (/^\s+$/.test(beforeCursor) && beforeCursor.length > 0) {
+        const currentIndent = beforeCursor.length;
+        const targetIndent = Math.max(0, currentIndent - (currentIndent % 4 === 0 ? 4 : currentIndent % 4));
+        cm.replaceRange("", { line: cur.line, ch: targetIndent }, { line: cur.line, ch: currentIndent });
+    } else {
+        CodeMirror.commands.delCharBefore(cm);
+    }
+}
+
+// تسجيل مزود الإكمال التلقائي الذكي لبايثون (اقتراح ميثودات بعد النقطة . واقتراح المتغيرات المعرفة مسبقاً)
+if (window.CodeMirror && CodeMirror.registerHelper) {
+    CodeMirror.registerHelper("hint", "python", function(cm) {
+        const cur = cm.getCursor();
+        const token = cm.getTokenAt(cur);
+        const line = cm.getLine(cur.line);
+        const lineUntilCur = line.slice(0, cur.ch);
+
+        const ALL_PYTHON_METHODS = [
+            'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'index', 'count', 'sort', 'reverse', 'copy',
+            'split', 'join', 'replace', 'strip', 'lstrip', 'rstrip', 'lower', 'upper', 'capitalize', 'title',
+            'startswith', 'endswith', 'find', 'isdigit', 'isalpha', 'isalnum', 'format',
+            'get', 'keys', 'values', 'items', 'update', 'setdefault',
+            'add', 'discard', 'union', 'intersection', 'difference'
+        ];
+
+        // التحقق مما إذا كان المستخدم يكتب بعد علامة النقطة '.'
+        const isAfterDot = lineUntilCur.trim().endsWith('.') || (token.string === '.');
+        if (isAfterDot) {
+            const chBefore = (token.string === '.') ? token.end : cur.ch;
+            return {
+                list: ALL_PYTHON_METHODS,
+                from: { line: cur.line, ch: chBefore },
+                to: { line: cur.line, ch: cur.ch }
+            };
+        }
+
+        // اقتراح المتغيرات المعرفة في المستند + الكلمات والدوال الأساسية
+        const word = (token.string || '').replace(/^[^\w]+/, '');
+        const code = cm.getValue();
+        const customIdentifiers = new Set();
+        const varRegex = /(?:def\s+([a-zA-Z_]\w*)|class\s+([a-zA-Z_]\w*)|for\s+([a-zA-Z_]\w*)|(?:^|\n)\s*([a-zA-Z_]\w*)\s*=)/g;
+        let match;
+        while ((match = varRegex.exec(code)) !== null) {
+            const id = match[1] || match[2] || match[3] || match[4];
+            if (id && id.length > 1) {
+                customIdentifiers.add(id);
+            }
+        }
+
+        const builtins = [
+            'print', 'input', 'len', 'range', 'int', 'float', 'str', 'bool', 'list', 'dict', 'set', 'tuple',
+            'sum', 'max', 'min', 'abs', 'round', 'sorted', 'enumerate', 'zip', 'map', 'filter', 'open', 'type',
+            'True', 'False', 'None', 'def', 'return', 'if', 'elif', 'else', 'for', 'while', 'in', 'is', 'not', 'and', 'or', 'import', 'from'
+        ];
+
+        const allSuggestions = Array.from(new Set([...customIdentifiers, ...builtins]));
+        const filtered = word ? allSuggestions.filter(item => item.toLowerCase().startsWith(word.toLowerCase()) && item !== word) : allSuggestions;
+
+        return {
+            list: filtered,
+            from: { line: cur.line, ch: token.string ? token.start : cur.ch },
+            to: { line: cur.line, ch: cur.ch }
+        };
+    });
+}
+
 // تهيئة محرر CodeMirror الاحترافي لموقع شيفرة
 let sandboxCM = null;
 
@@ -2780,7 +3096,15 @@ function initSandboxCodeMirror() {
                 } else {
                     cm.replaceSelection("    ", "end");
                 }
-            }
+            },
+            "Shift-Alt-Down": (cm) => duplicateLineCM(cm, false),
+            "Shift-Alt-Up": (cm) => duplicateLineCM(cm, true),
+            "Alt-Shift-Down": (cm) => duplicateLineCM(cm, false),
+            "Alt-Shift-Up": (cm) => duplicateLineCM(cm, true),
+            "Shift-D": (cm) => selectNextOccurrence(cm),
+            "Ctrl-D": (cm) => selectNextOccurrence(cm),
+            "Cmd-D": (cm) => selectNextOccurrence(cm),
+            "Backspace": (cm) => smartBackspace(cm)
         }
     });
 
@@ -2831,6 +3155,23 @@ function initSandboxCodeMirror() {
     sandboxCM.on('cursorActivity', () => {
         updateCursorStatus();
     });
+
+    // تشغيل الإكمال التلقائي الذكي عند كتابة نقطة أو حروف المتغيرات
+    sandboxCM.on('inputRead', (cm, change) => {
+        if (change.origin === '+input' && change.text && change.text[0]) {
+            const text = change.text[0];
+            if (text === '.' || /^[a-zA-Z_]$/.test(text)) {
+                setTimeout(() => {
+                    if (!cm.state.completionActive) {
+                        cm.showHint({ completeSingle: false });
+                    }
+                }, 60);
+            }
+        }
+    });
+
+    // تفعيل كروت الشرح والتلميحات عند تحريك الفأرة فوق الدوال والميثودات
+    initHoverTooltips(sandboxCM);
 
     setSandboxCursorAfterPrint();
 }
@@ -2938,7 +3279,14 @@ updateSandboxHighlight();
 
 if (clearSandboxOutputBtn && sandboxTerminalOutput) {
     clearSandboxOutputBtn.addEventListener('click', () => {
+        if (typeof activeTerminalInputResolver === 'function' && activeTerminalInputResolver) {
+            activeTerminalInputResolver('');
+            activeTerminalInputResolver = null;
+        }
         sandboxTerminalOutput.innerHTML = '<span class="term-placeholder">تم مسح المخرجات. اضغط على تشغيل الكود للبدء من جديد...</span>';
+        if (sandboxRunBtn) {
+            sandboxRunBtn.innerHTML = '<i class="fa-solid fa-play"></i> تشغيل الكود';
+        }
     });
 }
 
@@ -2971,7 +3319,7 @@ if (sandboxDownloadBtn && sandboxCodeEditor) {
         const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'main.py';
+        a.download = 'ShiFra.py';
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
