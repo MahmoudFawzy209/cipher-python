@@ -1541,11 +1541,7 @@ function ensureSkulptLoaded() {
 }
 
 // تحميل هادئ بعد اكتمال تحميل الموقع بـ 2 ثانية
-window.addEventListener('load', () => {
-    setTimeout(() => {
-        getPyodideWorker();
-    }, 2000);
-});
+// تهيئة محرك بايثون الخفيف عند الحاجة دون أخطاء في الكونسول
 
 // ميزة سحب شاشة مخرجات بايثون للأعلى والأسفل بحرية تامة
 const terminalResizer = document.getElementById('terminal-resizer');
@@ -2006,7 +2002,7 @@ function renderDiagnostics(diag) {
 }
 
 function renderLineNumbers(diag) {
-    if (!sandboxLineNumbers || !sandboxCodeEditor) return;
+    if (window.sandboxCM || !sandboxLineNumbers || !sandboxCodeEditor) return;
     const lines = (sandboxCodeEditor.value || '').split('\n');
     let html = '';
     for (let i = 1; i <= lines.length; i++) {
@@ -2355,22 +2351,30 @@ function openFindWidget() {
     if (!sandboxFindWidget) return;
     sandboxFindWidget.classList.remove('hidden');
     if (findInput) {
+        if (window.sandboxCM && window.sandboxCM.somethingSelected()) {
+            const sel = window.sandboxCM.getSelection();
+            if (sel && !sel.includes('\n')) findInput.value = sel;
+        }
         findInput.focus();
         findInput.select();
-        updateFindMatches();
+        updateFindMatches(false);
     }
 }
 
 function closeFindWidget() {
     if (!sandboxFindWidget) return;
     sandboxFindWidget.classList.add('hidden');
-    if (sandboxCodeEditor) sandboxCodeEditor.focus();
+    if (window.sandboxCM) {
+        window.sandboxCM.focus();
+    } else if (sandboxCodeEditor) {
+        sandboxCodeEditor.focus();
+    }
 }
 
-function updateFindMatches() {
-    if (!sandboxCodeEditor || !findInput || !findCount) return;
+function updateFindMatches(focusEditor = false) {
+    if (!findInput || !findCount) return;
     const query = findInput.value;
-    const code = sandboxCodeEditor.value;
+    const code = window.sandboxCM ? window.sandboxCM.getValue() : (sandboxCodeEditor ? sandboxCodeEditor.value : '');
     findMatches = [];
     currentMatchIndex = -1;
 
@@ -2389,48 +2393,65 @@ function updateFindMatches() {
     }
 
     if (findMatches.length > 0) {
-        const selStart = sandboxCodeEditor.selectionStart;
+        const selStart = window.sandboxCM
+            ? window.sandboxCM.indexFromPos(window.sandboxCM.getCursor('from'))
+            : (sandboxCodeEditor ? sandboxCodeEditor.selectionStart : 0);
         currentMatchIndex = findMatches.findIndex(m => m.start >= selStart);
         if (currentMatchIndex === -1) currentMatchIndex = 0;
-        selectCurrentMatch();
+        selectCurrentMatch(focusEditor);
     } else {
         findCount.textContent = '0/0';
     }
 }
 
-function selectCurrentMatch() {
+function selectCurrentMatch(focusEditor = true) {
     if (findMatches.length === 0 || currentMatchIndex === -1) {
         if (findCount) findCount.textContent = '0/0';
         return;
     }
     const match = findMatches[currentMatchIndex];
-    sandboxCodeEditor.focus();
-    sandboxCodeEditor.selectionStart = match.start;
-    sandboxCodeEditor.selectionEnd = match.end;
+    if (window.sandboxCM) {
+        const fromPos = window.sandboxCM.posFromIndex(match.start);
+        const toPos = window.sandboxCM.posFromIndex(match.end);
+        window.sandboxCM.setSelection(fromPos, toPos);
+        window.sandboxCM.scrollIntoView({ from: fromPos, to: toPos }, 60);
+        if (focusEditor) window.sandboxCM.focus();
+    } else if (sandboxCodeEditor) {
+        if (focusEditor) sandboxCodeEditor.focus();
+        sandboxCodeEditor.selectionStart = match.start;
+        sandboxCodeEditor.selectionEnd = match.end;
+    }
     if (findCount) findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
 }
 
 function findNext() {
     if (findMatches.length === 0) return;
     currentMatchIndex = (currentMatchIndex + 1) % findMatches.length;
-    selectCurrentMatch();
+    selectCurrentMatch(false);
 }
 
 function findPrev() {
     if (findMatches.length === 0) return;
     currentMatchIndex = (currentMatchIndex - 1 + findMatches.length) % findMatches.length;
-    selectCurrentMatch();
+    selectCurrentMatch(false);
 }
 
 function replaceCurrentMatch() {
     if (findMatches.length === 0 || currentMatchIndex === -1 || !replaceInput) return;
     const match = findMatches[currentMatchIndex];
     const rep = replaceInput.value;
+    if (window.sandboxCM) {
+        const fromPos = window.sandboxCM.posFromIndex(match.start);
+        const toPos = window.sandboxCM.posFromIndex(match.end);
+        window.sandboxCM.replaceRange(rep, fromPos, toPos);
+        updateFindMatches(false);
+        return;
+    }
     const val = sandboxCodeEditor.value;
     sandboxCodeEditor.value = val.substring(0, match.start) + rep + val.substring(match.end);
     saveSandboxHistory();
     updateSandboxHighlight();
-    updateFindMatches();
+    updateFindMatches(false);
 }
 
 function replaceAllMatches() {
@@ -2438,19 +2459,26 @@ function replaceAllMatches() {
     const query = findInput.value;
     const rep = replaceInput.value;
     if (!query) return;
-    const val = sandboxCodeEditor.value;
     const regex = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    if (window.sandboxCM) {
+        const cur = window.sandboxCM.getCursor();
+        window.sandboxCM.setValue(window.sandboxCM.getValue().replace(regex, rep));
+        window.sandboxCM.setCursor(cur);
+        updateFindMatches(false);
+        return;
+    }
+    const val = sandboxCodeEditor.value;
     sandboxCodeEditor.value = val.replace(regex, rep);
     saveSandboxHistory();
     updateSandboxHighlight();
-    updateFindMatches();
+    updateFindMatches(false);
     showEditorToast('تم استبدال كافة التطابقات');
 }
 
 if (sandboxFindBtn) sandboxFindBtn.addEventListener('click', openFindWidget);
 if (closeFindBtn) closeFindBtn.addEventListener('click', closeFindWidget);
 if (findInput) {
-    findInput.addEventListener('input', updateFindMatches);
+    findInput.addEventListener('input', () => updateFindMatches(false));
     findInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
             e.preventDefault();
@@ -2814,8 +2842,29 @@ if (sandboxCodeEditor) {
     // الاستماع العام للاختصارات على مستوى النافذة (Global Window Listener) لتعمل الاختصارات من أي موضع
     window.addEventListener('keydown', (e) => {
         if (sandboxModal && sandboxModal.classList.contains('show')) {
-            // إذا كان التركيز داخل المحرر نفسه، نتركه يعالج الحدث لمنع التكرار المضاعف
-            if (e.target === sandboxCodeEditor) return;
+            const insideCM = !!(window.sandboxCM && window.sandboxCM.getWrapperElement().contains(e.target));
+
+            // معالجة زر Esc دائماً (خروج من ملء الشاشة أو إغلاق شريط البحث أو نافذة الاختصارات)
+            if (e.key === 'Escape') {
+                const gridEl = document.getElementById('sandbox-grid');
+                const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+                if (fsEl || (gridEl && gridEl.classList.contains('sandbox-pseudo-fullscreen'))) {
+                    e.preventDefault();
+                    exitSandboxFullscreen();
+                    return;
+                }
+                if (sandboxShortcutsModal && sandboxShortcutsModal.classList.contains('show')) {
+                    sandboxShortcutsModal.classList.remove('show');
+                    return;
+                }
+                if (sandboxFindWidget && !sandboxFindWidget.classList.contains('hidden')) {
+                    closeFindWidget();
+                    return;
+                }
+            }
+
+            // إذا كان التركيز داخل المحرر نفسه (CodeMirror أو Textarea)، نتركه يعالج الحدث لمنع التكرار المضاعف
+            if (e.target === sandboxCodeEditor || insideCM) return;
 
             const isCtrlOrCmd = e.ctrlKey || e.metaKey;
             const key = e.key;
@@ -3419,6 +3468,9 @@ function initSandboxCodeMirror() {
                     cm.replaceSelection("    ", "end");
                 }
             },
+            "Shift-Tab": (cm) => {
+                cm.indentSelection("subtract");
+            },
             "Shift-D": (cm) => selectNextOccurrence(cm),
             "Ctrl-D": (cm) => selectNextOccurrence(cm),
             "Cmd-D": (cm) => selectNextOccurrence(cm),
@@ -3542,7 +3594,35 @@ function initSandboxCodeMirror() {
             return;
         }
 
-        // 7. دعم التراجع والتقدم وتحديد الكل عند الكتابة بلوحة المفاتيح العربية (Ctrl + ئ / غ / ش)
+        // 7. البحث والاستبدال: Ctrl + F
+        if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (code === 'KeyF' || key === 'f' || key === 'F' || key === 'ب')) {
+            e.preventDefault();
+            e.stopPropagation();
+            openFindWidget();
+            return;
+        }
+
+        // 8. تكبير وتصغير حجم الخط بسرعة أثناء الشرح والتصوير: Ctrl + = / - / 0
+        if (isCtrlOrCmd && !e.altKey && (key === '+' || key === '=' || code === 'Equal' || code === 'NumpadAdd')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setEditorFontSize(currentEditorFontSize + 1);
+            return;
+        }
+        if (isCtrlOrCmd && !e.altKey && (key === '-' || code === 'Minus' || code === 'NumpadSubtract')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setEditorFontSize(currentEditorFontSize - 1);
+            return;
+        }
+        if (isCtrlOrCmd && !e.altKey && (key === '0' || code === 'Digit0' || code === 'Numpad0')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setEditorFontSize(15);
+            return;
+        }
+
+        // 9. دعم التراجع والتقدم وتحديد الكل عند الكتابة بلوحة المفاتيح العربية (Ctrl + ئ / غ / ش)
         if (isCtrlOrCmd && !e.altKey && !e.shiftKey && key === 'ئ') {
             e.preventDefault();
             e.stopPropagation();
@@ -3563,14 +3643,38 @@ function initSandboxCodeMirror() {
         }
     }, true);
 
+    // حفظ مؤجّل (Debounced) لسرعة كتابة فائقة بدون أي تقطيع
+    let cmPersistTimer = null;
     sandboxCM.on('change', () => {
-        sandboxCM.save();
-        try { localStorage.setItem('shefra_sandbox_code', sandboxCM.getValue()); } catch (_) {}
+        clearTimeout(cmPersistTimer);
+        cmPersistTimer = setTimeout(() => {
+            sandboxCM.save();
+            try { localStorage.setItem('shefra_sandbox_code', sandboxCM.getValue()); } catch (_) {}
+        }, 300);
         updateCursorStatus();
         if (typeof runPythonDiagnostics === 'function') runPythonDiagnostics();
     });
 
-    sandboxCM.on('cursorActivity', () => {
+    // تمييز السطر النشط ورقمه بسلاسة مثل VS Code
+    let activeLineHandle = null;
+    const highlightActiveLine = (cm) => {
+        const curLine = cm.getCursor().line;
+        const newHandle = cm.getLineHandle(curLine);
+        if (activeLineHandle === newHandle) return;
+        if (activeLineHandle) {
+            cm.removeLineClass(activeLineHandle, 'background', 'cm-active-line-bg');
+            cm.removeLineClass(activeLineHandle, 'gutter', 'cm-active-line-gutter');
+        }
+        if (newHandle) {
+            cm.addLineClass(newHandle, 'background', 'cm-active-line-bg');
+            cm.addLineClass(newHandle, 'gutter', 'cm-active-line-gutter');
+            activeLineHandle = newHandle;
+        }
+    };
+    highlightActiveLine(sandboxCM);
+
+    sandboxCM.on('cursorActivity', (cm) => {
+        highlightActiveLine(cm);
         updateCursorStatus();
     });
 
@@ -3648,10 +3752,139 @@ function openSandboxModal() {
 }
 
 function closeSandboxModal() {
+    exitSandboxFullscreen();
     if (sandboxModal) {
         sandboxModal.classList.remove('show');
         document.body.style.overflow = 'auto';
     }
+}
+
+// =========================================================
+// وضع ملء الشاشة النظيف للمحرر والترمنال فقط (أسلوب يوتيوب - الخروج بـ Esc)
+// =========================================================
+const sandboxFullscreenBtn = document.getElementById('sandbox-fullscreen-btn');
+const sandboxGridEl = document.getElementById('sandbox-grid');
+
+function enterSandboxFullscreen() {
+    if (!sandboxGridEl) return;
+    const reqFs = sandboxGridEl.requestFullscreen ||
+        sandboxGridEl.webkitRequestFullscreen ||
+        sandboxGridEl.mozRequestFullScreen ||
+        sandboxGridEl.msRequestFullscreen;
+
+    if (reqFs) {
+        try {
+            const result = reqFs.call(sandboxGridEl);
+            if (result && typeof result.catch === 'function') {
+                result.catch(() => {
+                    sandboxGridEl.classList.add('sandbox-pseudo-fullscreen');
+                    if (window.sandboxCM) {
+                        setTimeout(() => { window.sandboxCM.refresh(); window.sandboxCM.focus(); }, 60);
+                    }
+                });
+            }
+        } catch (_) {
+            sandboxGridEl.classList.add('sandbox-pseudo-fullscreen');
+        }
+    } else {
+        sandboxGridEl.classList.add('sandbox-pseudo-fullscreen');
+    }
+
+    if (window.sandboxCM) {
+        setTimeout(() => {
+            window.sandboxCM.refresh();
+            window.sandboxCM.focus();
+        }, 80);
+    }
+}
+
+function exitSandboxFullscreen() {
+    if (sandboxGridEl) {
+        sandboxGridEl.classList.remove('sandbox-pseudo-fullscreen');
+    }
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+        const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exitFs) {
+            try { exitFs.call(document); } catch (_) {}
+        }
+    }
+    if (window.sandboxCM) {
+        setTimeout(() => window.sandboxCM.refresh(), 60);
+    }
+}
+
+if (sandboxFullscreenBtn) {
+    sandboxFullscreenBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        enterSandboxFullscreen();
+    });
+}
+
+const onSandboxFullscreenChange = () => {
+    if (window.sandboxCM) {
+        setTimeout(() => {
+            window.sandboxCM.refresh();
+            if (document.fullscreenElement === sandboxGridEl || document.webkitFullscreenElement === sandboxGridEl) {
+                window.sandboxCM.focus();
+            }
+        }, 60);
+    }
+};
+document.addEventListener('fullscreenchange', onSandboxFullscreenChange);
+document.addEventListener('webkitfullscreenchange', onSandboxFullscreenChange);
+
+// =========================================================
+// فاصل السحب المرن (60fps) لتغيير عرض المحرر والترمنال بحرية
+// =========================================================
+const sandboxSplitResizer = document.getElementById('sandbox-split-resizer');
+if (sandboxSplitResizer && sandboxGridEl) {
+    let isSplitDragging = false;
+    let splitRaf = null;
+
+    const applySplitRatio = (clientX) => {
+        const rect = sandboxGridEl.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const relX = clientX - rect.left;
+        const pct = Math.min(78, Math.max(25, (relX / rect.width) * 100));
+        sandboxGridEl.style.gridTemplateColumns = `minmax(240px, ${pct.toFixed(2)}%) 8px minmax(200px, ${(100 - pct).toFixed(2)}%)`;
+        if (window.sandboxCM) window.sandboxCM.refresh();
+    };
+
+    sandboxSplitResizer.addEventListener('pointerdown', (e) => {
+        if (window.innerWidth <= 992) return;
+        isSplitDragging = true;
+        sandboxSplitResizer.classList.add('is-dragging');
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+        try { sandboxSplitResizer.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+
+    sandboxSplitResizer.addEventListener('pointermove', (e) => {
+        if (!isSplitDragging) return;
+        if (splitRaf) cancelAnimationFrame(splitRaf);
+        const cx = e.clientX;
+        splitRaf = requestAnimationFrame(() => applySplitRatio(cx));
+    });
+
+    const endSplitDrag = (e) => {
+        if (!isSplitDragging) return;
+        isSplitDragging = false;
+        sandboxSplitResizer.classList.remove('is-dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        try { sandboxSplitResizer.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (window.sandboxCM) window.sandboxCM.refresh();
+    };
+
+    sandboxSplitResizer.addEventListener('pointerup', endSplitDrag);
+    sandboxSplitResizer.addEventListener('pointercancel', endSplitDrag);
+
+    // النقر المزدوج يعيد التوزيع المتساوي 50 / 50
+    sandboxSplitResizer.addEventListener('dblclick', () => {
+        sandboxGridEl.style.gridTemplateColumns = '';
+        if (window.sandboxCM) window.sandboxCM.refresh();
+    });
 }
 
 if (openSandboxHeroBtn) openSandboxHeroBtn.addEventListener('click', openSandboxModal);

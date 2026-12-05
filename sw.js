@@ -1,11 +1,11 @@
-const CACHE_NAME = 'shefra-v31';
+const CACHE_NAME = 'shefra-v32';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/style.css',
-  '/style.css?v=31',
+  '/style.css?v=32',
   '/script.js',
-  '/script.js?v=31',
+  '/script.js?v=32',
   '/logo.png',
   '/logo.webp',
   '/manifest.json'

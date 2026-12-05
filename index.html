@@ -439,7 +439,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css">
     <!-- ملف التنسيقات الخاص بنا -->
-    <link rel="stylesheet" href="style.css?v=31">
+    <link rel="stylesheet" href="style.css?v=32">
 </head>
 
 <body class="dark-theme">
@@ -624,11 +624,19 @@
                     <i class="fa-solid fa-arrow-right"></i> العودة
                 </button>
                 <span class="sandbox-title"><i class="fa-solid fa-code"></i> Python Code Editor</span>
+                <button type="button" id="sandbox-fullscreen-btn" class="sandbox-fullscreen-btn" title="ملء الشاشة للمحرر والترمنال (اضغط Esc للخروج)" aria-label="ملء الشاشة">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="4 9 4 4 9 4"></polyline>
+                        <polyline points="15 4 20 4 20 9"></polyline>
+                        <polyline points="20 15 20 20 15 20"></polyline>
+                        <polyline points="9 20 4 20 4 15"></polyline>
+                    </svg>
+                </button>
             </div>
             <!-- تبويبات الهاتف للتبديل السريع بين الكود والمخرجات (Output على اليمين) -->
             <div class="mobile-editor-tabs" id="mobile-editor-tabs" dir="rtl">
                 <button type="button" class="mobile-tab-btn" id="tab-btn-output" data-tab="output"><i class="fa-solid fa-terminal"></i> Output</button>
-                <button type="button" class="mobile-tab-btn active" id="tab-btn-editor" data-tab="editor"><i class="fa-brands fa-python" style="color: #38bdf8;"></i> main.py</button>
+                <button type="button" class="mobile-tab-btn active" id="tab-btn-editor" data-tab="editor"><i class="fa-brands fa-python" style="color: #38bdf8;"></i> ShiFra.py</button>
             </div>
             <div class="sandbox-grid" id="sandbox-grid">
                 <!-- المربع الأول: كتابة وتعديل الكود -->
@@ -674,6 +682,9 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- فاصل سحب مرن لتغيير عرض المحرر والترمنال بحرية -->
+                <div id="sandbox-split-resizer" class="sandbox-split-resizer" title="اسحب لتغيير العرض (انقر مرتين لإعادة الضبط 50/50)" aria-hidden="true"></div>
 
                 <!-- المربع الثاني: شاشة مخرجات الكود (على اليمين) -->
                 <div class="sandbox-panel sandbox-output-panel" id="sandbox-output-panel">
@@ -837,9 +848,8 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/comment/comment.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/python-hint.min.js"></script>
     <!-- ملف الجافاسكربت الخاص بنا -->
-    <script defer src="script.js?v=31"></script></script>
+    <script defer src="script.js?v=32"></script>
     <!-- تسجيل وتحديث الـ Service Worker للتحميل اللحظي والتحديث الفوري -->
     <script>
         if ('serviceWorker' in navigator) {
