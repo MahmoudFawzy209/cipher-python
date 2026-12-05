@@ -2,6 +2,22 @@
 <html lang="ar" dir="rtl">
 
 <head>
+    <!-- Google Tag (Google Ads & Analytics) -->
+    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-PC8N9MB2"></script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-F0R6HTPDKK"></script>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag(){dataLayer.push(arguments);}
+      gtag('js', new Date());
+      gtag('config', 'G-F0R6HTPDKK', { 'send_page_view': true });
+      window.trackCampaignEvent = function(name, params) {
+        try {
+          if (typeof gtag === 'function') {
+            gtag('event', name, params || {});
+          }
+        } catch(e) {}
+      };
+    </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>شيفرة | تعلم بايثون باحترافية من الصفر للاحتراف</title>
@@ -29,22 +45,6 @@
     <meta name="twitter:title" content="شيفرة | تعلم لغة بايثون (Python) من الصفر للاحتراف">
     <meta name="twitter:description" content="شروحات بايثون مبسطة وعميقة مع الأكواد البرمجية وملخصات الإنفوجراف القابلة للتحميل.">
     <meta name="twitter:image" content="https://shifra-python.com/logo.png">
-
-    <!-- Google Analytics & Campaign Conversion Tracking -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-F0R6HTPDKK"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', 'G-F0R6HTPDKK', { 'send_page_view': true });
-      window.trackCampaignEvent = function(name, params) {
-        try {
-          if (typeof gtag === 'function') {
-            gtag('event', name, params || {});
-          }
-        } catch(e) {}
-      };
-    </script>
 
     <!-- Structured Data (Schema.org) for Google Search & Ads Quality Score -->
         <script type="application/ld+json">
