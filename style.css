@@ -1324,35 +1324,121 @@ span.CodeMirror-nonmatchingbracket {
     direction: ltr !important;
 }
 
-/* تنسيقات محرر CodeMirror الاحترافي لموقع شيفرة */
+/* تنسيقات محرر CodeMirror الاحترافي لموقع شيفرة - ثيم VS Code Dark+ */
 .sandbox-editor-container .CodeMirror {
     height: 100% !important;
     width: 100% !important;
     background: #1e1e1e !important;
+    color: #d4d4d4 !important;
     font-family: 'Consolas', 'Courier New', monospace !important;
     font-size: var(--editor-font-size, 15px) !important;
     line-height: var(--editor-line-height, 24px) !important;
     direction: ltr !important;
 }
 
+.sandbox-editor-container .CodeMirror-code {
+    caret-color: #38bdf8;
+    -webkit-user-select: text;
+    user-select: text;
+}
+
 .sandbox-editor-container .CodeMirror-gutters {
-    background: #181a1f !important;
-    border-right: 1px solid rgba(255, 255, 255, 0.07) !important;
+    background: #1e1e1e !important;
+    border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
     white-space: nowrap !important;
 }
 
 .sandbox-editor-container .CodeMirror-linenumber {
-    color: #64748b !important;
+    color: #858585 !important;
     padding: 0 10px 0 6px !important;
     font-size: 14px !important;
 }
 
 .sandbox-editor-container .CodeMirror-cursor {
-    border-left: 2px solid #38bdf8 !important;
+    border-left: 2px solid #aeafad !important;
+}
+
+.sandbox-editor-container .CodeMirror-selected,
+.sandbox-editor-container .CodeMirror-focused .CodeMirror-selected {
+    background: rgba(38, 79, 120, 0.78) !important;
 }
 
 .sandbox-editor-container .CodeMirror-activeline-background {
     background: rgba(255, 255, 255, 0.04) !important;
+}
+
+/* ألوان بايثون الحقيقية المطابقة لمحرر VS Code Dark+ */
+.sandbox-editor-container .cm-s-material-darker.CodeMirror {
+    background-color: #1e1e1e !important;
+    color: #d4d4d4 !important;
+}
+
+/* المتغيرات (أزرق فاتح كما في VS Code) */
+.sandbox-editor-container .cm-s-material-darker .cm-variable,
+.sandbox-editor-container .cm-s-material-darker .cm-variable-2,
+.sandbox-editor-container .cm-s-material-darker .cm-variable-3 {
+    color: #9cdcfe !important;
+}
+
+/* كلمات التحكم (if, else, for, while, return, import) */
+.sandbox-editor-container .cm-s-material-darker .cm-keyword,
+.sandbox-editor-container .cm-s-material-darker .cm-py-control {
+    color: #c586c0 !important;
+}
+
+/* القيم الرقمية والمنطقية (True, False, None) بدرجات أزرق فاتح متقاربة مثل VS Code */
+.sandbox-editor-container .cm-s-material-darker .cm-number {
+    color: #79c0ff !important;
+}
+
+.sandbox-editor-container .cm-s-material-darker .cm-atom,
+.sandbox-editor-container .cm-s-material-darker .cm-py-bool,
+.sandbox-editor-container .cm-s-material-darker .cm-keyword.cm-py-bool {
+    color: #569cd6 !important;
+}
+
+/* كلمات التعريف والمنطق (def, class, in, and, or, not) */
+.sandbox-editor-container .cm-s-material-darker .cm-py-decl,
+.sandbox-editor-container .cm-s-material-darker .cm-keyword.cm-py-decl {
+    color: #569cd6 !important;
+}
+
+/* الدوال والأوامر المدمجة والميثودات (print, input, len, ...) */
+.sandbox-editor-container .cm-s-material-darker .cm-def,
+.sandbox-editor-container .cm-s-material-darker .cm-builtin,
+.sandbox-editor-container .cm-s-material-darker .cm-property,
+.sandbox-editor-container .cm-s-material-darker .cm-py-call {
+    color: #dcdcaa !important;
+}
+
+/* المعاملات والرموز والأقواس */
+.sandbox-editor-container .cm-s-material-darker .cm-operator,
+.sandbox-editor-container .cm-s-material-darker .cm-punctuation {
+    color: #d4d4d4 !important;
+}
+
+.sandbox-editor-container .cm-s-material-darker .cm-bracket {
+    color: #ffd700 !important;
+}
+
+/* النصوص (Strings) باللون البني الدافئ المطابق لـ VS Code - بأولوية أعلى لتجنب تداخل التلوين داخل النص */
+.sandbox-editor-container .cm-s-material-darker span.cm-string,
+.sandbox-editor-container .cm-s-material-darker span.cm-string-2,
+.sandbox-editor-container .cm-s-material-darker span.cm-string.cm-py-bool,
+.sandbox-editor-container .cm-s-material-darker span.cm-string.cm-py-control,
+.sandbox-editor-container .cm-s-material-darker span.cm-string.cm-py-decl,
+.sandbox-editor-container .cm-s-material-darker span.cm-string.cm-py-call {
+    color: #ce9178 !important;
+}
+
+/* التعليقات (# ...) باللون الأخضر المطابق لـ VS Code - بأولوية أعلى دائماً */
+.sandbox-editor-container .cm-s-material-darker span.cm-comment,
+.sandbox-editor-container .cm-s-material-darker span.cm-comment.cm-py-bool,
+.sandbox-editor-container .cm-s-material-darker span.cm-comment.cm-py-control,
+.sandbox-editor-container .cm-s-material-darker span.cm-comment.cm-py-decl,
+.sandbox-editor-container .cm-s-material-darker span.cm-comment.cm-py-call {
+    color: #6a9955 !important;
+    font-style: normal !important;
 }
 
 .sandbox-editor-container.has-codemirror .sandbox-line-numbers,

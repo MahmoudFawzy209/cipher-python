@@ -1766,6 +1766,58 @@ let diagnosticTimer = null;
 let currentDiagnostic = null;
 let activeLintMarks = [];
 
+// إزالة التعليق الداخلي (# ...) مع احترام النصوص داخل علامات التنصيص
+function stripPythonInlineComment(line) {
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\') {
+            escaped = true;
+            continue;
+        }
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+        } else if (ch === '#' && !inSingle && !inDouble) {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+// فحص علامات التنصيص غير المغلقة بدقة دون التداخل مع الاقتباس داخل نوع آخر أو التعليقات
+function findUnclosedQuote(codeOnly) {
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    for (let i = 0; i < codeOnly.length; i++) {
+        const ch = codeOnly[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === '\\') {
+            escaped = true;
+            continue;
+        }
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+        } else if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+        }
+    }
+    if (inDouble) return '"';
+    if (inSingle) return "'";
+    return null;
+}
+
 function runPythonDiagnostics() {
     clearTimeout(diagnosticTimer);
     diagnosticTimer = setTimeout(() => {
@@ -1778,14 +1830,33 @@ function runPythonDiagnostics() {
 
         let diag = null;
         const lines = code.split('\n');
+        let inTripleQuote = null;
 
-        // 1. فحص القواعد الشائعة والتحذيرات السريعة (Missing colons, Unclosed quotes, Typos)
+        // 1. فحص القواعد الشائعة والتحذيرات السريعة (مع تجاهل الأسطر المهمشة والتعليقات الداخلية)
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            const trimmed = line.trim();
+            const rawTrimmed = line.trim();
             const lineNum = i + 1;
 
-            if (trimmed.startsWith('#') || trimmed === '') continue;
+            if (rawTrimmed.startsWith('#') || rawTrimmed === '') continue;
+
+            // تتبع النصوص متعددة الأسطر (""" أو ''') لتجنب تحذيرات خاطئة
+            if (inTripleQuote) {
+                if (line.includes(inTripleQuote)) {
+                    inTripleQuote = null;
+                }
+                continue;
+            }
+            const codeOnly = stripPythonInlineComment(line);
+            const trimmed = codeOnly.trim();
+            if (!trimmed) continue;
+
+            if (trimmed.includes('"""') || trimmed.includes("'''")) {
+                const tripleToken = trimmed.includes('"""') ? '"""' : "'''";
+                const count = trimmed.split(tripleToken).length - 1;
+                if (count % 2 !== 0) inTripleQuote = tripleToken;
+                continue;
+            }
 
             // التحقق من خطأ كتابة pritn بدلاً من print
             if (/\bpritn\s*\(/.test(trimmed)) {
@@ -1800,14 +1871,12 @@ function runPythonDiagnostics() {
             // التحقق من انتهاء جمل التحكم والتعريفات بنقطتين ':'
             if (/^(if|elif|else|for|while|def|class|try|except|finally|with)(\s+.*)?$/.test(trimmed) &&
                 !trimmed.endsWith(':') && !trimmed.endsWith('\\')) {
-                if (!trimmed.includes('#')) {
-                    diag = {
-                        type: 'warning',
-                        line: lineNum,
-                        message: `تنبيه: السطر ينقصه نقطتان ':' في نهايته`
-                    };
-                    break;
-                }
+                diag = {
+                    type: 'warning',
+                    line: lineNum,
+                    message: `تنبيه: السطر ينقصه نقطتان ':' في نهايته`
+                };
+                break;
             }
 
             // التحقق من استخدام = بدلاً من == داخل شروط if / elif / while
@@ -1820,26 +1889,23 @@ function runPythonDiagnostics() {
                 break;
             }
 
-            // فحص علامات الاقتباس غير المغلقة في سطر واحد
-            if (!trimmed.includes('"""') && !trimmed.includes("'''")) {
-                const doubleQuotes = (line.match(/"/g) || []).length;
-                const singleQuotes = (line.match(/'/g) || []).length;
-                if (doubleQuotes % 2 !== 0) {
-                    diag = {
-                        type: 'warning',
-                        line: lineNum,
-                        message: `تنبيه: علامة تنصيص مزدوجة (") غير مغلقة في هذا السطر`
-                    };
-                    break;
-                }
-                if (singleQuotes % 2 !== 0) {
-                    diag = {
-                        type: 'warning',
-                        line: lineNum,
-                        message: `تنبيه: علامة تنصيص فردية (') غير مغلقة في هذا السطر`
-                    };
-                    break;
-                }
+            // فحص علامات الاقتباس غير المغلقة في سطر واحد (خارج التعليقات)
+            const unclosed = findUnclosedQuote(codeOnly);
+            if (unclosed === '"') {
+                diag = {
+                    type: 'warning',
+                    line: lineNum,
+                    message: `تنبيه: علامة تنصيص مزدوجة (") غير مغلقة في هذا السطر`
+                };
+                break;
+            }
+            if (unclosed === "'") {
+                diag = {
+                    type: 'warning',
+                    line: lineNum,
+                    message: `تنبيه: علامة تنصيص فردية (') غير مغلقة في هذا السطر`
+                };
+                break;
             }
         }
 
@@ -1856,12 +1922,22 @@ function runPythonDiagnostics() {
                 } else if (err.args && err.args.v && Array.isArray(err.args.v) && err.args.v.length >= 2 && Array.isArray(err.args.v[1])) {
                     errLine = err.args.v[1][1] || 1;
                 }
-                const cleanMsg = err.args && err.args.v && err.args.v[0] ? (err.args.v[0].v || errMsg) : errMsg;
-                diag = {
-                    type: 'error',
-                    line: errLine,
-                    message: `خطأ نحوي (SyntaxError): ${cleanMsg}`
-                };
+                // التأكد من عدم وضع خطأ على سطر مهمش أو فارغ، والرجوع لأقرب سطر كود فعلي
+                let safeIdx = Math.min(lines.length - 1, Math.max(0, errLine - 1));
+                while (safeIdx > 0) {
+                    const candidate = stripPythonInlineComment(lines[safeIdx] || '').trim();
+                    if (candidate && !(lines[safeIdx] || '').trim().startsWith('#')) break;
+                    safeIdx--;
+                }
+                const finalCandidate = stripPythonInlineComment(lines[safeIdx] || '').trim();
+                if (finalCandidate && !(lines[safeIdx] || '').trim().startsWith('#')) {
+                    const cleanMsg = err.args && err.args.v && err.args.v[0] ? (err.args.v[0].v || errMsg) : errMsg;
+                    diag = {
+                        type: 'error',
+                        line: safeIdx + 1,
+                        message: `خطأ نحوي (SyntaxError): ${cleanMsg}`
+                    };
+                }
             }
         }
 
@@ -1879,22 +1955,31 @@ function renderDiagnostics(diag) {
         activeLintMarks = [];
     }
 
-    // إضافة خط التحذير أو الخطأ المتعرج في CodeMirror
+    // إضافة خط متعرج صغير في آخر جزء من السطر فقط (مثل VS Code) ومنعه تماماً على الأسطر المهمشة
     if (sandboxCM && diag && diag.line) {
         const lineIdx = Math.max(0, diag.line - 1);
         if (lineIdx < sandboxCM.lineCount()) {
             const lineStr = sandboxCM.getLine(lineIdx) || '';
-            const startCh = Math.max(0, lineStr.search(/\S/));
-            const endCh = Math.max(startCh + 1, lineStr.length);
-            const markCls = diag.type === 'error' ? 'cm-lint-err' : 'cm-lint-warn';
-            try {
-                const mark = sandboxCM.markText(
-                    { line: lineIdx, ch: startCh },
-                    { line: lineIdx, ch: endCh },
-                    { className: markCls, title: diag.message }
-                );
-                activeLintMarks.push(mark);
-            } catch(e) {}
+            const rawTrimmed = lineStr.trim();
+            const codePart = stripPythonInlineComment(lineStr).replace(/\s+$/, '');
+            if (!rawTrimmed.startsWith('#') && codePart.trim().length > 0) {
+                const firstNonSpace = Math.max(0, codePart.search(/\S/));
+                const endCh = codePart.length;
+                const spanLen = Math.min(2, Math.max(1, endCh - firstNonSpace));
+                let startCh = Math.max(firstNonSpace, endCh - spanLen);
+                while (startCh < endCh - 1 && /\s/.test(codePart[startCh])) {
+                    startCh++;
+                }
+                const markCls = diag.type === 'error' ? 'cm-lint-err' : 'cm-lint-warn';
+                try {
+                    const mark = sandboxCM.markText(
+                        { line: lineIdx, ch: startCh },
+                        { line: lineIdx, ch: endCh },
+                        { className: markCls, title: diag.message }
+                    );
+                    activeLintMarks.push(mark);
+                } catch(e) {}
+            }
         }
     }
 
@@ -1936,6 +2021,13 @@ function renderLineNumbers(diag) {
 }
 
 function goToLine(lineNum) {
+    if (window.sandboxCM) {
+        const targetIdx = Math.min(window.sandboxCM.lineCount() - 1, Math.max(0, lineNum - 1));
+        window.sandboxCM.setCursor({ line: targetIdx, ch: 0 });
+        window.sandboxCM.focus();
+        updateCursorStatus();
+        return;
+    }
     if (!sandboxCodeEditor) return;
     const lines = sandboxCodeEditor.value.split('\n');
     let pos = 0;
@@ -2103,6 +2195,11 @@ function saveSandboxHistory(immediate = false) {
 }
 
 function undoSandbox() {
+    if (window.sandboxCM) {
+        window.sandboxCM.undo();
+        window.sandboxCM.focus();
+        return;
+    }
     if (historyDebounceTimer) {
         clearTimeout(historyDebounceTimer);
         historyDebounceTimer = null;
@@ -2118,6 +2215,11 @@ function undoSandbox() {
 }
 
 function redoSandbox() {
+    if (window.sandboxCM) {
+        window.sandboxCM.redo();
+        window.sandboxCM.focus();
+        return;
+    }
     if (historyDebounceTimer) {
         clearTimeout(historyDebounceTimer);
         historyDebounceTimer = null;
@@ -2134,6 +2236,11 @@ function redoSandbox() {
 
 // دوال الإجراءات البرمجية القابلة للاستخدام عبر أزرار شريط الأدوات والاختصارات معاً:
 function toggleSandboxComment() {
+    if (window.sandboxCM) {
+        toggleCommentCM(window.sandboxCM);
+        window.sandboxCM.focus();
+        return;
+    }
     if (!sandboxCodeEditor) return;
     const val = sandboxCodeEditor.value;
     const start = sandboxCodeEditor.selectionStart;
@@ -2161,6 +2268,11 @@ function toggleSandboxComment() {
 }
 
 function duplicateSandboxLine(isUp = false) {
+    if (window.sandboxCM) {
+        duplicateLineCM(window.sandboxCM, isUp);
+        window.sandboxCM.focus();
+        return;
+    }
     if (!sandboxCodeEditor) return;
     const val = sandboxCodeEditor.value;
     const start = sandboxCodeEditor.selectionStart;
@@ -2196,6 +2308,11 @@ function duplicateSandboxLine(isUp = false) {
 }
 
 function formatSandboxCode() {
+    if (window.sandboxCM) {
+        formatCodeCM(window.sandboxCM);
+        window.sandboxCM.focus();
+        return;
+    }
     if (!sandboxCodeEditor) return;
     let code = sandboxCodeEditor.value;
     if (!code.trim()) return;
@@ -2923,18 +3040,215 @@ function initHoverTooltips(cm) {
     });
 }
 
-// دالة تكرار السطر الحالي لأعلى أو لأسفل في CodeMirror
+// دالة تهميش أو إلغاء تهميش السطر أو الأسطر المحددة في CodeMirror (Ctrl + /)
+function toggleCommentCM(cm) {
+    cm.operation(() => {
+        const anchor = cm.getCursor('anchor');
+        const head = cm.getCursor('head');
+        const start = cm.getCursor('from');
+        const end = cm.getCursor('to');
+        const hasSelection = cm.somethingSelected();
+        let fromLine = start.line;
+        let toLine = end.line;
+        if (hasSelection && end.ch === 0 && toLine > fromLine) {
+            toLine--;
+        }
+
+        const lines = [];
+        for (let l = fromLine; l <= toLine; l++) {
+            lines.push(cm.getLine(l));
+        }
+
+        const nonEmptyLines = lines.filter(l => l.trim() !== '');
+        if (nonEmptyLines.length === 0) {
+            // إذا كان السطر فارغاً نضع '# ' مباشرة
+            cm.replaceRange('# ', { line: fromLine, ch: 0 }, { line: fromLine, ch: 0 });
+            cm.setCursor({ line: fromLine, ch: 2 });
+            return;
+        }
+
+        const allCommented = nonEmptyLines.every(l => l.trim().startsWith('#'));
+
+        if (allCommented) {
+            let firstDelta = 0;
+            let lastDelta = 0;
+            for (let l = fromLine; l <= toLine; l++) {
+                const lineText = cm.getLine(l);
+                const m = lineText.match(/^(\s*)(#\s?)/);
+                if (m) {
+                    const removeStart = m[1].length;
+                    const removeLen = m[2].length;
+                    cm.replaceRange('', { line: l, ch: removeStart }, { line: l, ch: removeStart + removeLen });
+                    if (l === fromLine) firstDelta = -removeLen;
+                    if (l === toLine) lastDelta = -removeLen;
+                }
+            }
+            if (!hasSelection) {
+                cm.setCursor({ line: head.line, ch: Math.max(0, head.ch + firstDelta) });
+            } else {
+                const newAnchorCh = anchor.line === fromLine ? Math.max(0, anchor.ch + firstDelta) : Math.max(0, anchor.ch + lastDelta);
+                const newHeadCh = head.line === fromLine ? Math.max(0, head.ch + firstDelta) : Math.max(0, head.ch + lastDelta);
+                cm.setSelection({ line: anchor.line, ch: newAnchorCh }, { line: head.line, ch: newHeadCh });
+            }
+        } else {
+            let minIndent = Infinity;
+            nonEmptyLines.forEach(l => {
+                const ind = l.match(/^\s*/)[0].length;
+                if (ind < minIndent) minIndent = ind;
+            });
+            if (!isFinite(minIndent)) minIndent = 0;
+
+            for (let l = fromLine; l <= toLine; l++) {
+                const lineText = cm.getLine(l);
+                if (lineText.trim() !== '') {
+                    cm.replaceRange('# ', { line: l, ch: minIndent }, { line: l, ch: minIndent });
+                }
+            }
+            if (!hasSelection) {
+                cm.setCursor({ line: head.line, ch: head.ch + (head.ch >= minIndent ? 2 : 0) });
+            } else {
+                cm.setSelection(
+                    { line: anchor.line, ch: anchor.ch + (anchor.ch >= minIndent ? 2 : 0) },
+                    { line: head.line, ch: head.ch + (head.ch >= minIndent ? 2 : 0) }
+                );
+            }
+        }
+    });
+}
+
+// دالة تكرار السطر الحالي أو الأسطر المحددة لأعلى أو لأسفل في CodeMirror (Alt + Shift + Up/Down)
 function duplicateLineCM(cm, isUp) {
+    cm.operation(() => {
+        const hasSelection = cm.somethingSelected();
+        const anchor = cm.getCursor('anchor');
+        const head = cm.getCursor('head');
+        const from = cm.getCursor('from');
+        const to = cm.getCursor('to');
+        let fromLine = from.line;
+        let toLine = to.line;
+        if (hasSelection && to.ch === 0 && toLine > fromLine) {
+            toLine--;
+        }
+
+        const blockLines = [];
+        for (let l = fromLine; l <= toLine; l++) {
+            blockLines.push(cm.getLine(l));
+        }
+        const blockText = blockLines.join('\n');
+        const count = toLine - fromLine + 1;
+
+        if (isUp) {
+            cm.replaceRange(blockText + '\n', { line: fromLine, ch: 0 });
+            if (hasSelection) {
+                cm.setSelection(anchor, head);
+            } else {
+                cm.setCursor(head);
+            }
+        } else {
+            const endLineText = cm.getLine(toLine);
+            cm.replaceRange('\n' + blockText, { line: toLine, ch: endLineText.length });
+            if (hasSelection) {
+                cm.setSelection(
+                    { line: anchor.line + count, ch: anchor.ch },
+                    { line: head.line + count, ch: head.ch }
+                );
+            } else {
+                cm.setCursor({ line: head.line + count, ch: head.ch });
+            }
+        }
+    });
+}
+
+// دالة تحريك السطر الحالي أو الأسطر المحددة لأعلى أو لأسفل في CodeMirror (Alt + Up/Down)
+function moveLineCM(cm, isUp) {
+    cm.operation(() => {
+        const hasSelection = cm.somethingSelected();
+        const anchor = cm.getCursor('anchor');
+        const head = cm.getCursor('head');
+        const from = cm.getCursor('from');
+        const to = cm.getCursor('to');
+        let fromLine = from.line;
+        let toLine = to.line;
+        if (hasSelection && to.ch === 0 && toLine > fromLine) {
+            toLine--;
+        }
+
+        if (isUp) {
+            if (fromLine <= 0) return;
+            const prevLine = cm.getLine(fromLine - 1);
+            const blockLines = [];
+            for (let l = fromLine; l <= toLine; l++) blockLines.push(cm.getLine(l));
+            const lastLen = cm.getLine(toLine).length;
+            cm.replaceRange(
+                blockLines.join('\n') + '\n' + prevLine,
+                { line: fromLine - 1, ch: 0 },
+                { line: toLine, ch: lastLen }
+            );
+            if (hasSelection) {
+                cm.setSelection(
+                    { line: anchor.line - 1, ch: anchor.ch },
+                    { line: head.line - 1, ch: head.ch }
+                );
+            } else {
+                cm.setCursor({ line: head.line - 1, ch: head.ch });
+            }
+        } else {
+            if (toLine >= cm.lineCount() - 1) return;
+            const nextLine = cm.getLine(toLine + 1);
+            const blockLines = [];
+            for (let l = fromLine; l <= toLine; l++) blockLines.push(cm.getLine(l));
+            cm.replaceRange(
+                nextLine + '\n' + blockLines.join('\n'),
+                { line: fromLine, ch: 0 },
+                { line: toLine + 1, ch: nextLine.length }
+            );
+            if (hasSelection) {
+                cm.setSelection(
+                    { line: anchor.line + 1, ch: anchor.ch },
+                    { line: head.line + 1, ch: head.ch }
+                );
+            } else {
+                cm.setCursor({ line: head.line + 1, ch: head.ch });
+            }
+        }
+    });
+}
+
+// حذف السطر بالكامل في CodeMirror (Ctrl + Shift + K)
+function deleteLineCM(cm) {
+    cm.operation(() => {
+        const from = cm.getCursor('from');
+        const to = cm.getCursor('to');
+        const total = cm.lineCount();
+        if (from.line === 0 && to.line >= total - 1) {
+            cm.setValue('');
+        } else if (to.line >= total - 1) {
+            const prevLen = cm.getLine(from.line - 1).length;
+            cm.replaceRange('', { line: from.line - 1, ch: prevLen }, { line: to.line, ch: cm.getLine(to.line).length });
+        } else {
+            cm.replaceRange('', { line: from.line, ch: 0 }, { line: to.line + 1, ch: 0 });
+        }
+    });
+}
+
+// تنسيق الكود في CodeMirror (Shift + Alt + F)
+function formatCodeCM(cm) {
+    const code = cm.getValue();
+    if (!code.trim()) return;
     const cur = cm.getCursor();
-    const lineNum = cur.line;
-    const lineText = cm.getLine(lineNum);
-    if (isUp) {
-        cm.replaceRange(lineText + "\n", { line: lineNum, ch: 0 });
-        cm.setCursor({ line: lineNum, ch: cur.ch });
-    } else {
-        cm.replaceRange("\n" + lineText, { line: lineNum, ch: lineText.length });
-        cm.setCursor({ line: lineNum + 1, ch: cur.ch });
-    }
+    const lines = code.split('\n');
+    const formatted = lines.map(line => {
+        let trimmedRight = line.replace(/\s+$/, '');
+        if (!trimmedRight.includes('"') && !trimmedRight.includes("'") && !trimmedRight.trim().startsWith('#')) {
+            trimmedRight = trimmedRight
+                .replace(/\s*([=+\-*/<>]=?|==|!=)\s*/g, ' $1 ')
+                .replace(/\s*,\s*/g, ', ')
+                .replace(/\s*:\s*$/, ':');
+        }
+        return trimmedRight;
+    }).join('\n');
+    cm.setValue(formatted);
+    cm.setCursor(cur);
 }
 
 // دالة تحديد الكلمات المتطابقة التالية للتعديل المتزامن (Shift + D و Ctrl + D)
@@ -3072,12 +3386,20 @@ function initSandboxCodeMirror() {
 
     container.classList.add('has-codemirror');
 
+    // اكتشاف أجهزة اللمس/الهواتف لاستخدام contenteditable الأصلي من CodeMirror (يحل مشاكل المؤشر وتحديد الكل والمسح على الموبايل)
+    const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
     sandboxCM = CodeMirror.fromTextArea(textarea, {
         mode: 'python',
         theme: 'material-darker',
+        inputStyle: isTouchDevice ? 'contenteditable' : 'textarea',
+        viewportMargin: Infinity,
+        spellcheck: false,
+        autocorrect: false,
+        autocapitalize: false,
         lineNumbers: true,
         matchBrackets: true,
-        autoCloseBrackets: true,
+        autoCloseBrackets: !isTouchDevice,
         indentUnit: 4,
         tabSize: 4,
         indentWithTabs: false,
@@ -3097,26 +3419,55 @@ function initSandboxCodeMirror() {
                     cm.replaceSelection("    ", "end");
                 }
             },
-            "Shift-Alt-Down": (cm) => duplicateLineCM(cm, false),
-            "Shift-Alt-Up": (cm) => duplicateLineCM(cm, true),
-            "Alt-Shift-Down": (cm) => duplicateLineCM(cm, false),
-            "Alt-Shift-Up": (cm) => duplicateLineCM(cm, true),
             "Shift-D": (cm) => selectNextOccurrence(cm),
             "Ctrl-D": (cm) => selectNextOccurrence(cm),
             "Cmd-D": (cm) => selectNextOccurrence(cm),
-            "Backspace": (cm) => smartBackspace(cm)
+            "Backspace": (cm) => {
+                if (isTouchDevice) return CodeMirror.Pass;
+                smartBackspace(cm);
+            }
+        }
+    });
+
+    // طبقة تلوين دلالية مطابقة تماماً لألوان VS Code Dark+ (True/False/None والكلمات المفتاحية والدوال)
+    const PY_BOOL_SET = new Set(['True', 'False', 'None']);
+    const PY_CONTROL_SET = new Set([
+        'if', 'elif', 'else', 'for', 'while', 'return', 'import', 'from', 'as',
+        'try', 'except', 'finally', 'with', 'break', 'continue', 'pass', 'raise', 'yield', 'async', 'await'
+    ]);
+    const PY_DECL_SET = new Set([
+        'def', 'class', 'lambda', 'and', 'or', 'not', 'in', 'is', 'del', 'global', 'nonlocal', 'assert'
+    ]);
+    sandboxCM.addOverlay({
+        token: function(stream) {
+            if (stream.match(/[a-zA-Z_]\w*/)) {
+                const word = stream.current();
+                if (PY_BOOL_SET.has(word)) return "py-bool";
+                if (PY_CONTROL_SET.has(word)) return "py-control";
+                if (PY_DECL_SET.has(word)) return "py-decl";
+                if (/^\s*\(/.test(stream.string.slice(stream.pos))) return "py-call";
+                return null;
+            }
+            stream.next();
+            return null;
         }
     });
 
     window.sandboxCM = sandboxCM;
     sandboxCM.setSize("100%", "100%");
 
-    // الإغلاق التلقائي للأقواس وعلامات التنصيص على الموبايل والكمبيوتر
+    // الإغلاق التلقائي للأقواس وعلامات التنصيص على الموبايل دون التأثير على التحديد أو المسح
     const bracketPairs = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'" };
     sandboxCM.on('beforeChange', (cm, change) => {
-        if (change.origin === '+input' && change.text && change.text.length === 1) {
+        if (
+            change.origin === '+input' &&
+            change.text &&
+            change.text.length === 1 &&
+            change.from.line === change.to.line &&
+            change.from.ch === change.to.ch
+        ) {
             const entered = change.text[0];
-            if (bracketPairs[entered]) {
+            if (entered.length === 1 && bracketPairs[entered]) {
                 const closing = bracketPairs[entered];
                 const from = change.from;
                 const nextChar = cm.getRange(from, { line: from.line, ch: from.ch + 1 });
@@ -3127,27 +3478,94 @@ function initSandboxCodeMirror() {
                 }
                 change.text = [entered + closing];
                 setTimeout(() => {
-                    cm.setCursor({ line: from.line, ch: from.ch + entered.length });
+                    cm.setCursor({ line: from.line, ch: from.ch + 1 });
                 }, 0);
             }
         }
     });
 
-    // وضع مؤشر الكتابة بدقة بلمسة اليد في المكان المحدد كأنه مؤشر الفأرة
+    // منظومة اختصارات VS Code الشاملة للكمبيوتر واللابتوب (تعمل مع لوحة المفاتيح الإنجليزية والعربية معاً)
     const cmWrapper = sandboxCM.getWrapperElement();
-    cmWrapper.addEventListener('touchstart', (e) => {
-        if (e.touches && e.touches.length === 1) {
-            const touch = e.touches[0];
-            const pos = sandboxCM.coordsChar({ left: touch.clientX, top: touch.clientY }, "window");
-            if (pos) {
-                sandboxCM.setCursor(pos);
-                sandboxCM.focus();
-            }
+    cmWrapper.addEventListener('keydown', (e) => {
+        const isCtrlOrCmd = e.ctrlKey || e.metaKey;
+        const code = e.code || '';
+        const key = e.key || '';
+
+        // 1. تهميش / إلغاء تهميش الكود: Ctrl + / (يدعم الإنجليزية والعربية "ظ" و Numpad)
+        const isSlash = (code === 'Slash' || code === 'NumpadDivide' || e.keyCode === 191 || e.which === 191 || key === '/' || key === 'ظ' || key === '؟' || key === '÷');
+        if (isCtrlOrCmd && !e.altKey && isSlash) {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleCommentCM(sandboxCM);
+            return;
         }
-    }, { passive: true });
+
+        // 2. تكرار السطر لأعلى أو لأسفل: Alt + Shift + ArrowDown / ArrowUp
+        const isDown = (code === 'ArrowDown' || key === 'ArrowDown' || key === 'Down');
+        const isUp = (code === 'ArrowUp' || key === 'ArrowUp' || key === 'Up');
+        if (e.altKey && e.shiftKey && !isCtrlOrCmd && (isDown || isUp)) {
+            e.preventDefault();
+            e.stopPropagation();
+            duplicateLineCM(sandboxCM, isUp);
+            return;
+        }
+
+        // 3. تحريك السطر لأعلى أو لأسفل: Alt + ArrowDown / ArrowUp
+        if (e.altKey && !e.shiftKey && !isCtrlOrCmd && (isDown || isUp)) {
+            e.preventDefault();
+            e.stopPropagation();
+            moveLineCM(sandboxCM, isUp);
+            return;
+        }
+
+        // 4. حذف السطر بالكامل: Ctrl + Shift + K
+        if (isCtrlOrCmd && e.shiftKey && !e.altKey && (code === 'KeyK' || key === 'k' || key === 'K' || key === 'ن')) {
+            e.preventDefault();
+            e.stopPropagation();
+            deleteLineCM(sandboxCM);
+            return;
+        }
+
+        // 5. تنسيق الكود: Shift + Alt + F
+        if (e.shiftKey && e.altKey && !isCtrlOrCmd && (code === 'KeyF' || key === 'f' || key === 'F' || key === 'ب')) {
+            e.preventDefault();
+            e.stopPropagation();
+            formatCodeCM(sandboxCM);
+            return;
+        }
+
+        // 6. حفظ الكود محلياً: Ctrl + S
+        if (isCtrlOrCmd && !e.shiftKey && !e.altKey && (code === 'KeyS' || key === 's' || key === 'S' || key === 'س')) {
+            e.preventDefault();
+            e.stopPropagation();
+            try { localStorage.setItem('shefra_sandbox_code', sandboxCM.getValue()); } catch (_) {}
+            return;
+        }
+
+        // 7. دعم التراجع والتقدم وتحديد الكل عند الكتابة بلوحة المفاتيح العربية (Ctrl + ئ / غ / ش)
+        if (isCtrlOrCmd && !e.altKey && !e.shiftKey && key === 'ئ') {
+            e.preventDefault();
+            e.stopPropagation();
+            sandboxCM.undo();
+            return;
+        }
+        if (isCtrlOrCmd && !e.altKey && !e.shiftKey && key === 'غ') {
+            e.preventDefault();
+            e.stopPropagation();
+            sandboxCM.redo();
+            return;
+        }
+        if (isCtrlOrCmd && !e.altKey && !e.shiftKey && key === 'ش') {
+            e.preventDefault();
+            e.stopPropagation();
+            sandboxCM.execCommand('selectAll');
+            return;
+        }
+    }, true);
 
     sandboxCM.on('change', () => {
         sandboxCM.save();
+        try { localStorage.setItem('shefra_sandbox_code', sandboxCM.getValue()); } catch (_) {}
         updateCursorStatus();
         if (typeof runPythonDiagnostics === 'function') runPythonDiagnostics();
     });
@@ -3156,11 +3574,11 @@ function initSandboxCodeMirror() {
         updateCursorStatus();
     });
 
-    // تشغيل الإكمال التلقائي الذكي عند كتابة نقطة أو حروف المتغيرات
+    // تشغيل الإكمال التلقائي الذكي عند كتابة نقطة أو حروف المتغيرات (على الكمبيوتر بشكل سلس دون إرباك لمس الموبايل)
     sandboxCM.on('inputRead', (cm, change) => {
         if (change.origin === '+input' && change.text && change.text[0]) {
             const text = change.text[0];
-            if (text === '.' || /^[a-zA-Z_]$/.test(text)) {
+            if (text === '.' || (!isTouchDevice && /^[a-zA-Z_]$/.test(text))) {
                 setTimeout(() => {
                     if (!cm.state.completionActive) {
                         cm.showHint({ completeSingle: false });
