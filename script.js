@@ -5202,11 +5202,12 @@ const heroLitePlayer = document.getElementById('hero-lite-player');
 if (heroLitePlayer) {
     const videoId = heroLitePlayer.getAttribute('data-video-id') || 'yPfdOEcOVS4';
     const playlistId = heroLitePlayer.getAttribute('data-playlist-id') || 'PLbpQ4L8JuH6Kdc4j_1gKk2o-WWd0lCqpA';
-    const embedQuery = `list=${playlistId}&enablejsapi=1&rel=0`;
+    const embedQuery = 'enablejsapi=1&rel=0';
     const playlistCard = document.getElementById('hero-playlist-card');
     const playlistCardClose = document.getElementById('hero-playlist-card-close');
     const playlistCardLink = document.getElementById('hero-playlist-card-link');
     const playlistCtaBtn = document.getElementById('hero-playlist-cta');
+    const playlistTopBar = document.getElementById('hero-playlist-top-bar');
     let ghostIframe = null;
     let isGhostLoaded = false;
 
@@ -5236,6 +5237,9 @@ if (heroLitePlayer) {
     }
     if (playlistCtaBtn) {
         playlistCtaBtn.addEventListener('click', () => trackPlaylistNav('hero_below_button'));
+    }
+    if (playlistTopBar) {
+        playlistTopBar.addEventListener('click', () => trackPlaylistNav('hero_top_bar'));
     }
 
     window.addEventListener('message', (event) => {
