@@ -439,7 +439,7 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css">
     <!-- ملف التنسيقات الخاص بنا -->
-    <link rel="stylesheet" href="style.css?v=32">
+    <link rel="stylesheet" href="style.css?v=35">
 </head>
 
 <body class="dark-theme">
@@ -488,12 +488,25 @@
             </div>
             <div class="hero-video fade-in-left">
                 <!-- المشغل الخفيف فائق السرعة (Lite YouTube Facade) -->
-                <div class="video-wrapper lite-youtube" id="hero-lite-player" data-video-id="yPfdOEcOVS4" title="تشغيل فيديو قناة شيفرة">
+                <div class="video-wrapper lite-youtube" id="hero-lite-player" data-video-id="yPfdOEcOVS4" data-playlist-id="PLbpQ4L8JuH6Kdc4j_1gKk2o-WWd0lCqpA" title="تشغيل فيديو قناة شيفرة">
                     <img src="https://img.youtube.com/vi/yPfdOEcOVS4/maxresdefault.jpg" alt="شيفرة - تعلم لغة بايثون" class="lite-yt-thumb" loading="eager" fetchpriority="high" onerror="this.src='https://img.youtube.com/vi/yPfdOEcOVS4/hqdefault.jpg'">
                     <button class="lite-yt-play-btn" aria-label="تشغيل الفيديو">
                         <svg height="100%" version="1.1" viewBox="0 0 68 48" width="100%"><path class="ytp-large-play-button-bg" d="M66.52,7.74c-0.78-2.93-2.49-5.41-5.42-6.19C55.79,.13,34,0,34,0S12.21,.13,6.9,1.55 C3.97,2.33,2.27,4.81,1.48,7.74C0.06,13.05,0,24,0,24s0.06,10.95,1.48,16.26c0.78,2.93,2.49,5.41,5.42,6.19 C12.21,47.87,34,48,34,48s21.79-0.13,27.1-1.55c2.93-0.78,4.64-3.26,5.42-6.19C67.94,34.95,68,24,68,24S67.94,13.05,66.52,7.74z" fill="#f00"></path><path d="M 45,24 27,14 27,34" fill="#fff"></path></svg>
                     </button>
+                    <div class="hero-playlist-card" id="hero-playlist-card" aria-hidden="true">
+                        <button type="button" class="hero-playlist-card-close" id="hero-playlist-card-close" aria-label="إغلاق البطاقة">&times;</button>
+                        <a href="https://youtube.com/playlist?list=PLbpQ4L8JuH6Kdc4j_1gKk2o-WWd0lCqpA" target="_blank" rel="noopener" class="hero-playlist-card-link" id="hero-playlist-card-link">
+                            <span class="hero-playlist-badge"><i class="fa-solid fa-list-ol"></i> قائمة التشغيل الكاملة</span>
+                            <strong>كورس تعلم البرمجة بلغة بايثون — قناة شيفرة</strong>
+                            <span>اضغط هنا لمشاهدة جميع الحلقات بالترتيب على يوتيوب <i class="fa-solid fa-arrow-left"></i></span>
+                        </a>
+                    </div>
                 </div>
+                <a href="https://youtube.com/playlist?list=PLbpQ4L8JuH6Kdc4j_1gKk2o-WWd0lCqpA" target="_blank" rel="noopener" class="hero-playlist-cta" id="hero-playlist-cta">
+                    <i class="fa-brands fa-youtube"></i>
+                    <span>شاهد كامل حلقات كورس البرمجة</span>
+                    <i class="fa-solid fa-arrow-left"></i>
+                </a>
             </div>
         </div>
     </section>
@@ -849,7 +862,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/comment/comment.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
     <!-- ملف الجافاسكربت الخاص بنا -->
-    <script defer src="script.js?v=32"></script>
+    <script defer src="script.js?v=35"></script>
     <!-- تسجيل وتحديث الـ Service Worker للتحميل اللحظي والتحديث الفوري -->
     <script>
         if ('serviceWorker' in navigator) {

@@ -1515,18 +1515,371 @@ function runWithSkulpt(code, outputElement) {
     });
 }
 
+// ========================================================
+// محلل ومفسّر أخطاء بايثون المختصر بأسلوب VS Code
+// ========================================================
+function extractPythonLineFromError(err, code) {
+    if (!err) return null;
+    if (err.traceback && Array.isArray(err.traceback) && err.traceback.length > 0) {
+        const ln = err.traceback[0].lineno;
+        if (ln) return ln;
+    }
+    if (err.args && err.args.v && Array.isArray(err.args.v) && err.args.v.length >= 2 && Array.isArray(err.args.v[1])) {
+        if (err.args.v[1][1]) return err.args.v[1][1];
+    }
+    const str = err.toString ? err.toString() : String(err);
+    const m = str.match(/on line (\d+)/i) || str.match(/line (\d+)/i);
+    if (m) return parseInt(m[1], 10);
+    return null;
+}
+
+function diagnoseSyntaxLine(lineText) {
+    const t = (lineText || '').trim();
+    if (!t) return null;
+    if (/^(if|elif|else|for|while|def|class|try|except|finally|with)(\s+.*)?$/.test(t) && !t.endsWith(':') && !t.endsWith('\\')) {
+        return {
+            title: "SyntaxError: expected ':'",
+            explanation: "ينقص هذا السطر نقطتان ':' في نهايته."
+        };
+    }
+    if (/^(if|elif|while)\s+[^=!<>]=[^=]/.test(t)) {
+        return {
+            title: "SyntaxError: invalid syntax ('=' instead of '==')",
+            explanation: "استخدم '==' للمقارنة الشرطية بدلاً من '='."
+        };
+    }
+    const unclosed = typeof findUnclosedQuote === 'function' ? findUnclosedQuote(t) : null;
+    if (unclosed) {
+        return {
+            title: "SyntaxError: unterminated string literal",
+            explanation: `علامة التنصيص (${unclosed}) مفتوحة ولم تُغلق.`
+        };
+    }
+    return null;
+}
+
+function explainPythonError(rawErr, code = '') {
+    let errType = '';
+    let errMsg = '';
+    if (rawErr && typeof rawErr === 'object') {
+        errType = rawErr.tp$name || '';
+        if (rawErr.args && rawErr.args.v && rawErr.args.v[0] && rawErr.args.v[0].v !== undefined) {
+            errMsg = String(rawErr.args.v[0].v);
+        } else if (rawErr.message) {
+            errMsg = String(rawErr.message);
+        }
+    }
+    const rawStr = (rawErr && rawErr.toString) ? rawErr.toString() : String(rawErr || '');
+    if (!errType) {
+        const typeMatch = rawStr.match(/^([A-Za-z_]\w*(?:Error|Exception))\s*:/);
+        errType = typeMatch ? typeMatch[1] : 'Error';
+    }
+    if (!errMsg) {
+        errMsg = rawStr.replace(/^[A-Za-z_]\w*(?:Error|Exception)\s*:\s*/, '').replace(/\s+on line \d+.*$/i, '').trim();
+    }
+    const cleanMsg = errMsg.replace(/\s+on line \d+.*$/i, '').trim();
+    const line = extractPythonLineFromError(rawErr, code);
+    const lines = (code || '').split('\n');
+    const lineText = (line && lines[line - 1] !== undefined) ? lines[line - 1] : '';
+
+    // 1. Unhashable type (مثال: إضافة قائمة كمفتاح في القاموس أو عنصر في المجموعة)
+    const unhashMatch = cleanMsg.match(/unhashable type:\s*'?([a-zA-Z_]\w*)'?/i) ||
+                        cleanMsg.match(/([a-zA-Z_]\w*)\s+objects?\s+are\s+unhashable/i);
+    if (unhashMatch || /unhashable/i.test(cleanMsg)) {
+        const badType = (unhashMatch && unhashMatch[1]) ? unhashMatch[1] : 'object';
+        const typeHints = {
+            list: 'القائمة (list) قابلة للتعديل ولا تصلح كمفتاح قاموس أو عنصر في set — استخدم tuple بدلاً منها.',
+            dict: 'القاموس (dict) قابل للتعديل ولا يمكن استخدامه كمفتاح في قاموس أو عنصر في set.',
+            set: 'المجموعة (set) قابلة للتعديل ولا تصلح كمفتاح أو عنصر في set — استخدم frozenset.'
+        };
+        return {
+            errType: 'TypeError',
+            title: `TypeError: ${badType} unhashable type`,
+            explanation: typeHints[badType] || `النوع '${badType}' غير قابل للتجزئة (unhashable) ولا يصلح كمفتاح قاموس أو عنصر في set.`,
+            line
+        };
+    }
+
+    // 2. ParseError / SyntaxError / TokenError
+    if (errType === 'ParseError' || errType === 'SyntaxError' || errType === 'TokenError') {
+        const lineHint = diagnoseSyntaxLine(lineText);
+        if (lineHint) {
+            return { errType: 'SyntaxError', title: lineHint.title, explanation: lineHint.explanation, line };
+        }
+        if (/EOF|unexpected end/i.test(cleanMsg)) {
+            return {
+                errType: 'SyntaxError',
+                title: "SyntaxError: unexpected EOF (unclosed bracket or quote)",
+                explanation: "نهاية غير متوقعة للكود: تأكد من إغلاق كافة الأقواس ( ) [ ] { } وعلامات التنصيص.",
+                line
+            };
+        }
+        if (/cannot assign to literal/i.test(cleanMsg)) {
+            return {
+                errType: 'SyntaxError',
+                title: "SyntaxError: cannot assign to literal",
+                explanation: "لا يمكن إسناد قيمة (=) إلى رقم أو نص ثابت مباشرة.",
+                line
+            };
+        }
+        const msgOut = (/bad input/i.test(cleanMsg) || !cleanMsg) ? 'invalid syntax' : cleanMsg;
+        return {
+            errType: 'SyntaxError',
+            title: `SyntaxError: ${msgOut}`,
+            explanation: "خطأ في صياغة الكود: راجع الأقواس أو النقطتين ':' أو الفواصل أو الكلمات المفتاحية.",
+            line
+        };
+    }
+
+    // 3. IndentationError / TabError
+    if (errType === 'IndentationError' || errType === 'TabError') {
+        if (/expected an indented block/i.test(cleanMsg)) {
+            return {
+                errType: 'IndentationError',
+                title: 'IndentationError: expected an indented block',
+                explanation: "يجب وضع مسافة بادئة (4 مسافات) للسطر التالي بعد النقطتين (:).",
+                line
+            };
+        }
+        if (/unexpected indent/i.test(cleanMsg)) {
+            return {
+                errType: 'IndentationError',
+                title: 'IndentationError: unexpected indent',
+                explanation: "توجد مسافة بادئة زائدة غير متوقعة في بداية السطر.",
+                line
+            };
+        }
+        return {
+            errType: errType,
+            title: `${errType}: ${cleanMsg || 'indentation mismatch'}`,
+            explanation: "عدم تطابق في المسافات البادئة (Indentation) بين الأسطر.",
+            line
+        };
+    }
+
+    // 4. NameError
+    if (errType === 'NameError' || errType === 'UnboundLocalError') {
+        const nm = cleanMsg.match(/name '([^']+)' is not defined/i) || cleanMsg.match(/local variable '([^']+)'/i);
+        const varName = nm ? nm[1] : '';
+        if (varName === 'pritn') {
+            return {
+                errType,
+                title: `NameError: name 'pritn' is not defined`,
+                explanation: "خطأ إملائي: المقصود دالة print وليس pritn.",
+                line
+            };
+        }
+        return {
+            errType,
+            title: `${errType}: ${cleanMsg || `name '${varName}' is not defined`}`,
+            explanation: varName
+                ? `المتغير أو الدالة '${varName}' غير معرّف قبل استخدامه — تحقق من الإملاء أو التعريف.`
+                : "تم استخدام اسم متغير أو دالة غير معرّف مسبقاً.",
+            line
+        };
+    }
+
+    // 5. TypeError (عام)
+    if (errType === 'TypeError') {
+        if (/concatenate|unsupported operand.*str|cannot convert .* to str/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "لا يمكن دمج النص (str) مع رقم مباشرة — حوّل الرقم بـ str() أو استخدم f-string.",
+                line
+            };
+        }
+        if (/unsupported operand/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "العملية الحسابية أو المنطقية غير مدعومة بين هذه الأنواع من البيانات.",
+                line
+            };
+        }
+        if (/not callable/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "هذا الكائن ليس دالة ولا يمكن استدعاؤه بأقواس ( ) — تأكد من عدم تسمية متغير باسم دالة.",
+                line
+            };
+        }
+        if (/not subscriptable/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "هذا النوع لا يدعم الفهرسة بالأقواس المربعة [ ].",
+                line
+            };
+        }
+        if (/not iterable/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "هذا النوع لا يمكن التكرار عليه داخل حلقة for أو تحويله لقائمة.",
+                line
+            };
+        }
+        if (/does not support item assignment/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "هذا النوع (مثل str أو tuple) غير قابل لتعديل عناصره مباشرة.",
+                line
+            };
+        }
+        if (/argument|positional/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `TypeError: ${cleanMsg}`,
+                explanation: "عدد أو نوع المعاملات الممررة للدالة غير مطابق لتعريفها.",
+                line
+            };
+        }
+        return {
+            errType,
+            title: `TypeError: ${cleanMsg}`,
+            explanation: "عدم توافق في نوع البيانات المستخدمة في هذه العملية.",
+            line
+        };
+    }
+
+    // 6. ValueError
+    if (errType === 'ValueError') {
+        if (/invalid literal for int|could not convert/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `ValueError: ${cleanMsg}`,
+                explanation: "القيمة النصية لا تمثل رقماً صالحاً للتحويل.",
+                line
+            };
+        }
+        if (/unpack/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `ValueError: ${cleanMsg}`,
+                explanation: "عدد المتغيرات لا يطابق عدد العناصر عند التفكيك (Unpacking).",
+                line
+            };
+        }
+        if (/not in list/i.test(cleanMsg)) {
+            return {
+                errType,
+                title: `ValueError: ${cleanMsg}`,
+                explanation: "العنصر المطلوب غير موجود داخل القائمة.",
+                line
+            };
+        }
+        return {
+            errType,
+            title: `ValueError: ${cleanMsg}`,
+            explanation: "نوع البيانات صحيح لكن القيمة نفسها غير صالحة لهذه العملية.",
+            line
+        };
+    }
+
+    // 7. IndexError
+    if (errType === 'IndexError') {
+        return {
+            errType,
+            title: `IndexError: ${cleanMsg || 'index out of range'}`,
+            explanation: "الفهرس المطلوب خارج حدود القائمة أو النص أو الصف (تذكّر أن العدّ يبدأ من 0).",
+            line
+        };
+    }
+
+    // 8. KeyError
+    if (errType === 'KeyError') {
+        return {
+            errType,
+            title: `KeyError: ${cleanMsg}`,
+            explanation: "المفتاح المطلوب غير موجود في القاموس (استخدم .get() لتجنب الخطأ).",
+            line
+        };
+    }
+
+    // 9. AttributeError
+    if (errType === 'AttributeError') {
+        const attrMatch = cleanMsg.match(/'?([^']+)'?\s+object has no attribute\s+'([^']+)'/i);
+        return {
+            errType,
+            title: `AttributeError: ${cleanMsg}`,
+            explanation: attrMatch
+                ? `الكائن من نوع '${attrMatch[1]}' لا يمتلك الميثود أو الخاصية '${attrMatch[2]}'.`
+                : "الميثود أو الخاصية المطلوبة غير موجودة في هذا الكائن.",
+            line
+        };
+    }
+
+    // 10. ZeroDivisionError
+    if (errType === 'ZeroDivisionError') {
+        return {
+            errType,
+            title: `ZeroDivisionError: ${cleanMsg || 'division by zero'}`,
+            explanation: "لا يمكن القسمة أو حساب باقي القسمة على صفر (0).",
+            line
+        };
+    }
+
+    // 11. ImportError / ModuleNotFoundError
+    if (errType === 'ImportError' || errType === 'ModuleNotFoundError') {
+        return {
+            errType,
+            title: `${errType}: ${cleanMsg}`,
+            explanation: "المكتبة المطلوبة غير متوفرة في البيئة الحالية أو اسمها مكتوب بشكل خاطئ.",
+            line
+        };
+    }
+
+    // 12. RecursionError
+    if (errType === 'RecursionError') {
+        return {
+            errType,
+            title: `RecursionError: maximum recursion depth exceeded`,
+            explanation: "تكرر استدعاء الدالة لنفسها بشكل لانهائي — تأكد من وجود شرط توقف.",
+            line
+        };
+    }
+
+    return {
+        errType: errType || 'Error',
+        title: cleanMsg ? `${errType}: ${cleanMsg}` : rawStr,
+        explanation: "حدث خطأ أثناء تنفيذ الكود — راجع السطر المشار إليه.",
+        line
+    };
+}
+
+function renderTerminalError(outputElement, err, code = '') {
+    if (!outputElement) return;
+    const info = explainPythonError(err, code);
+    const errWrap = document.createElement('div');
+    errWrap.className = 'term-error';
+
+    const titleLine = document.createElement('div');
+    titleLine.className = 'term-error-title';
+    const lineTag = info.line ? ` (line ${info.line})` : '';
+    titleLine.textContent = `❌ ${info.title}${lineTag}`;
+    errWrap.appendChild(titleLine);
+
+    if (info.explanation) {
+        const explainLine = document.createElement('div');
+        explainLine.className = 'term-error-explain';
+        explainLine.textContent = `💡 ${info.explanation}`;
+        errWrap.appendChild(explainLine);
+    }
+
+    outputElement.appendChild(errWrap);
+    outputElement.scrollTop = outputElement.scrollHeight;
+}
+
 // دالة التشغيل المباشرة السريعة بدون أي تأخير أو وميض لرسائل قديمة
 function runPythonSmart(code, outputElement, runButton, originalButtonHtml) {
     if (outputElement) outputElement.innerHTML = '';
 
     return runWithSkulpt(code, outputElement)
         .catch((err) => {
-            if (outputElement) {
-                const errSpan = document.createElement('span');
-                errSpan.className = 'term-error';
-                errSpan.textContent = `❌ ${err.toString()}`;
-                outputElement.appendChild(errSpan);
-            }
+            renderTerminalError(outputElement, err, code);
         })
         .finally(() => {
             if (runButton && originalButtonHtml) {
@@ -1685,13 +2038,7 @@ if (runCodeOnlineBtn) {
                 window.trackCampaignEvent('run_python_code', { lesson_id: currentLessonId });
             }
         } catch (err) {
-            if (terminalOutput) {
-                const errSpan = document.createElement('span');
-                errSpan.className = 'term-error';
-                errSpan.textContent = `❌ ${err.toString()}`;
-                terminalOutput.appendChild(errSpan);
-                terminalOutput.scrollTop = terminalOutput.scrollHeight;
-            }
+            renderTerminalError(terminalOutput, err, codeToRun);
         } finally {
             runCodeOnlineBtn.innerHTML = btnOrigHtml;
         }
@@ -1814,6 +2161,104 @@ function findUnclosedQuote(codeOnly) {
     return null;
 }
 
+function detectStaticSemanticIssue(lineText, lineNum, codeUpToLine) {
+    const codeOnly = stripPythonInlineComment(lineText);
+    const trimmed = codeOnly.trim();
+    if (!trimmed) return null;
+
+    // 1. كشف إضافة قائمة/قاموس/مجموعة كمفتاح في القاموس أو عنصر في المجموعة (Unhashable type)
+    // مثال: d = {[1, 2]: "a"} أو d[[1, 2]] = 1 أو s = {[1, 2]}
+    const dictListKeyMatch = codeOnly.match(/\{[^{}]*(\[[^\]]*\])\s*:/);
+    if (dictListKeyMatch) {
+        const startCh = codeOnly.indexOf(dictListKeyMatch[1]);
+        return {
+            type: 'error',
+            line: lineNum,
+            startCh,
+            endCh: startCh + dictListKeyMatch[1].length,
+            title: 'TypeError: list unhashable type',
+            explanation: 'القائمة (list) قابلة للتعديل ولا تصلح كمفتاح قاموس — استخدم tuple بدلاً منها.',
+            message: 'TypeError: list unhashable type — القائمة (list) لا تصلح كمفتاح قاموس، استخدم tuple بدلاً منها'
+        };
+    }
+
+    const subscriptListKeyMatch = codeOnly.match(/[a-zA-Z_]\w*\s*\[(\[[^\]]*\])\]\s*=/);
+    if (subscriptListKeyMatch) {
+        const startCh = codeOnly.indexOf(subscriptListKeyMatch[1]);
+        return {
+            type: 'error',
+            line: lineNum,
+            startCh,
+            endCh: startCh + subscriptListKeyMatch[1].length,
+            title: 'TypeError: list unhashable type',
+            explanation: 'القائمة (list) قابلة للتعديل ولا تصلح كمفتاح قاموس — استخدم tuple بدلاً منها.',
+            message: 'TypeError: list unhashable type — القائمة (list) لا تصلح كمفتاح قاموس، استخدم tuple بدلاً منها'
+        };
+    }
+
+    const setListElemMatch = codeOnly.match(/=\s*\{[^:{}]*(\[[^\]]*\])[^:{}]*\}/);
+    if (setListElemMatch) {
+        const startCh = codeOnly.indexOf(setListElemMatch[1]);
+        return {
+            type: 'error',
+            line: lineNum,
+            startCh,
+            endCh: startCh + setListElemMatch[1].length,
+            title: 'TypeError: list unhashable type',
+            explanation: 'لا يمكن وضع قائمة (list) داخل مجموعة (set) لأنها غير قابلة للتجزئة (unhashable).',
+            message: 'TypeError: list unhashable type — لا يمكن وضع قائمة (list) داخل مجموعة (set)'
+        };
+    }
+
+    // 2. كشف القسمة الصفرية المباشرة (x / 0, x // 0, x % 0)
+    const zeroDivMatch = codeOnly.match(/(\/\/|\/|%)\s*0(?:\.0+)?\b(?![\d.])/);
+    if (zeroDivMatch && !/["']/.test(codeOnly.slice(0, zeroDivMatch.index))) {
+        const startCh = zeroDivMatch.index;
+        return {
+            type: 'error',
+            line: lineNum,
+            startCh,
+            endCh: startCh + zeroDivMatch[0].length,
+            title: 'ZeroDivisionError: division by zero',
+            explanation: 'لا يمكن القسمة أو حساب باقي القسمة على صفر (0).',
+            message: 'ZeroDivisionError: division by zero — لا يمكن القسمة على صفر'
+        };
+    }
+
+    // 3. كشف استدعاء ميثود غير موجود على كائن معروف النوع (AttributeError)
+    if (typeof inferPythonType === 'function' && typeof PYTHON_TYPE_METHODS !== 'undefined') {
+        const methodCallRegex = /\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)\s*\(/g;
+        let mc;
+        while ((mc = methodCallRegex.exec(codeOnly)) !== null) {
+            const before = codeOnly.slice(0, mc.index);
+            const singleQuotes = (before.match(/'/g) || []).length;
+            const doubleQuotes = (before.match(/"/g) || []).length;
+            if (singleQuotes % 2 !== 0 || doubleQuotes % 2 !== 0) continue;
+
+            const objName = mc[1];
+            const methodName = mc[2];
+            const objType = inferPythonType(codeUpToLine, objName);
+            if (objType && PYTHON_TYPE_METHODS[objType]) {
+                const hasMethod = PYTHON_TYPE_METHODS[objType].some(m => m.name === methodName);
+                if (!hasMethod) {
+                    const startCh = mc.index + objName.length + 1;
+                    return {
+                        type: 'error',
+                        line: lineNum,
+                        startCh,
+                        endCh: startCh + methodName.length,
+                        title: `AttributeError: '${objType}' object has no attribute '${methodName}'`,
+                        explanation: `الكائن من نوع '${objType}' لا يمتلك الميثود '${methodName}'.`,
+                        message: `AttributeError: '${objType}' لا يمتلك الميثود '${methodName}'`
+                    };
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
 function runPythonDiagnostics() {
     clearTimeout(diagnosticTimer);
     diagnosticTimer = setTimeout(() => {
@@ -1828,7 +2273,7 @@ function runPythonDiagnostics() {
         const lines = code.split('\n');
         let inTripleQuote = null;
 
-        // 1. فحص القواعد الشائعة والتحذيرات السريعة (مع تجاهل الأسطر المهمشة والتعليقات الداخلية)
+        // 1. فحص القواعد الشائعة والتحذيرات السريعة والأخطاء الدلالية الواضحة
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             const rawTrimmed = line.trim();
@@ -1856,10 +2301,15 @@ function runPythonDiagnostics() {
 
             // التحقق من خطأ كتابة pritn بدلاً من print
             if (/\bpritn\s*\(/.test(trimmed)) {
+                const idx = codeOnly.indexOf('pritn');
                 diag = {
                     type: 'warning',
                     line: lineNum,
-                    message: `تنبيه: يبدو أن هناك خطأ إملائي في كتابة pritn (المقصود print)`
+                    startCh: idx >= 0 ? idx : undefined,
+                    endCh: idx >= 0 ? idx + 5 : undefined,
+                    title: "NameError: name 'pritn' is not defined",
+                    explanation: "خطأ إملائي: المقصود دالة print وليس pritn.",
+                    message: `تنبيه: خطأ إملائي في كتابة pritn (المقصود print)`
                 };
                 break;
             }
@@ -1868,9 +2318,11 @@ function runPythonDiagnostics() {
             if (/^(if|elif|else|for|while|def|class|try|except|finally|with)(\s+.*)?$/.test(trimmed) &&
                 !trimmed.endsWith(':') && !trimmed.endsWith('\\')) {
                 diag = {
-                    type: 'warning',
+                    type: 'error',
                     line: lineNum,
-                    message: `تنبيه: السطر ينقصه نقطتان ':' في نهايته`
+                    title: "SyntaxError: expected ':'",
+                    explanation: "ينقص السطر نقطتان ':' في نهايته.",
+                    message: `SyntaxError: expected ':' — ينقص السطر نقطتان ':' في نهايته`
                 };
                 break;
             }
@@ -1878,61 +2330,66 @@ function runPythonDiagnostics() {
             // التحقق من استخدام = بدلاً من == داخل شروط if / elif / while
             if (/^(if|elif|while)\s+[^=!<>]=[^=]/.test(trimmed)) {
                 diag = {
-                    type: 'warning',
+                    type: 'error',
                     line: lineNum,
-                    message: `تنبيه: تم استخدام '=' بدلاً من '==' للمقارنة الشرطية`
+                    title: "SyntaxError: invalid syntax ('=' instead of '==')",
+                    explanation: "استخدم '==' للمقارنة الشرطية بدلاً من '='.",
+                    message: `SyntaxError: invalid syntax — استخدم '==' للمقارنة بدلاً من '='`
                 };
                 break;
             }
 
             // فحص علامات الاقتباس غير المغلقة في سطر واحد (خارج التعليقات)
             const unclosed = findUnclosedQuote(codeOnly);
-            if (unclosed === '"') {
+            if (unclosed === '"' || unclosed === "'") {
                 diag = {
-                    type: 'warning',
+                    type: 'error',
                     line: lineNum,
-                    message: `تنبيه: علامة تنصيص مزدوجة (") غير مغلقة في هذا السطر`
+                    title: "SyntaxError: unterminated string literal",
+                    explanation: `علامة التنصيص (${unclosed}) مفتوحة ولم تُغلق في هذا السطر.`,
+                    message: `SyntaxError: unterminated string — علامة التنصيص (${unclosed}) غير مغلقة`
                 };
                 break;
             }
-            if (unclosed === "'") {
-                diag = {
-                    type: 'warning',
-                    line: lineNum,
-                    message: `تنبيه: علامة تنصيص فردية (') غير مغلقة في هذا السطر`
-                };
+
+            // فحص الأخطاء الدلالية السريعة (مثل list unhashable type والقسمة على صفر والميثود الخاطئ)
+            const semanticDiag = detectStaticSemanticIssue(line, lineNum, lines.slice(0, i + 1).join('\n'));
+            if (semanticDiag) {
+                diag = semanticDiag;
                 break;
             }
         }
 
-        // 2. فحص هيكلي عميق بواسطة محلل بايثون (Skulpt AST Parser) إذا كان محملاً
+        // 2. فحص هيكلي عميق بواسطة محلل بايثون (Skulpt AST Parser) إذا كان محملاً ومهيأً
         if (!diag && window.Sk && window.Sk.parse) {
             try {
+                if (typeof window.Sk.configure === 'function' && (!window.Sk.__future__ || window.Sk.__future__.python3 === undefined)) {
+                    window.Sk.configure({ __future__: window.Sk.python3 || {} });
+                }
                 window.Sk.parse("<stdin>", code);
                 diag = null; // الكود سليم بنسبة 100%
             } catch (err) {
-                let errLine = 1;
-                let errMsg = err.toString();
-                if (err.traceback && err.traceback.length > 0) {
-                    errLine = err.traceback[0].lineno || 1;
-                } else if (err.args && err.args.v && Array.isArray(err.args.v) && err.args.v.length >= 2 && Array.isArray(err.args.v[1])) {
-                    errLine = err.args.v[1][1] || 1;
-                }
-                // التأكد من عدم وضع خطأ على سطر مهمش أو فارغ، والرجوع لأقرب سطر كود فعلي
-                let safeIdx = Math.min(lines.length - 1, Math.max(0, errLine - 1));
-                while (safeIdx > 0) {
-                    const candidate = stripPythonInlineComment(lines[safeIdx] || '').trim();
-                    if (candidate && !(lines[safeIdx] || '').trim().startsWith('#')) break;
-                    safeIdx--;
-                }
-                const finalCandidate = stripPythonInlineComment(lines[safeIdx] || '').trim();
-                if (finalCandidate && !(lines[safeIdx] || '').trim().startsWith('#')) {
-                    const cleanMsg = err.args && err.args.v && err.args.v[0] ? (err.args.v[0].v || errMsg) : errMsg;
-                    diag = {
-                        type: 'error',
-                        line: safeIdx + 1,
-                        message: `خطأ نحوي (SyntaxError): ${cleanMsg}`
-                    };
+                const isSkulptErr = err && (err.tp$name || (window.Sk && window.Sk.builtin && err instanceof window.Sk.builtin.BaseException));
+                if (isSkulptErr) {
+                    const explained = explainPythonError(err, code);
+                    const errLine = explained.line || 1;
+                    // التأكد من عدم وضع خطأ على سطر مهمش أو فارغ، والرجوع لأقرب سطر كود فعلي
+                    let safeIdx = Math.min(lines.length - 1, Math.max(0, errLine - 1));
+                    while (safeIdx > 0) {
+                        const candidate = stripPythonInlineComment(lines[safeIdx] || '').trim();
+                        if (candidate && !(lines[safeIdx] || '').trim().startsWith('#')) break;
+                        safeIdx--;
+                    }
+                    const finalCandidate = stripPythonInlineComment(lines[safeIdx] || '').trim();
+                    if (finalCandidate && !(lines[safeIdx] || '').trim().startsWith('#')) {
+                        diag = {
+                            type: 'error',
+                            line: safeIdx + 1,
+                            title: explained.title,
+                            explanation: explained.explanation,
+                            message: `${explained.title} — ${explained.explanation}`
+                        };
+                    }
                 }
             }
         }
@@ -1951,7 +2408,11 @@ function renderDiagnostics(diag) {
         activeLintMarks = [];
     }
 
-    // إضافة خط متعرج صغير في آخر جزء من السطر فقط (مثل VS Code) ومنعه تماماً على الأسطر المهمشة
+    // إزالة شريط التشخيص السفلي والاكتفاء بظهور الرسالة في الترمنال عند التشغيل
+    const existingDiagBar = document.getElementById('sandbox-diagnostic-bar');
+    if (existingDiagBar) existingDiagBar.remove();
+
+    // إضافة خط متعرج في موضع الخطأ الفعلي أو نهاية السطر (بدون تلميحة عند الوقوف عليه)
     if (sandboxCM && diag && diag.line) {
         const lineIdx = Math.max(0, diag.line - 1);
         if (lineIdx < sandboxCM.lineCount()) {
@@ -1960,18 +2421,18 @@ function renderDiagnostics(diag) {
             const codePart = stripPythonInlineComment(lineStr).replace(/\s+$/, '');
             if (!rawTrimmed.startsWith('#') && codePart.trim().length > 0) {
                 const firstNonSpace = Math.max(0, codePart.search(/\S/));
-                const endCh = codePart.length;
-                const spanLen = Math.min(2, Math.max(1, endCh - firstNonSpace));
-                let startCh = Math.max(firstNonSpace, endCh - spanLen);
-                while (startCh < endCh - 1 && /\s/.test(codePart[startCh])) {
-                    startCh++;
+                let startCh = (typeof diag.startCh === 'number') ? diag.startCh : Math.max(firstNonSpace, codePart.length - Math.min(4, Math.max(1, codePart.length - firstNonSpace)));
+                let endCh = (typeof diag.endCh === 'number') ? diag.endCh : codePart.length;
+                if (endCh <= startCh) {
+                    startCh = firstNonSpace;
+                    endCh = codePart.length;
                 }
                 const markCls = diag.type === 'error' ? 'cm-lint-err' : 'cm-lint-warn';
                 try {
                     const mark = sandboxCM.markText(
                         { line: lineIdx, ch: startCh },
                         { line: lineIdx, ch: endCh },
-                        { className: markCls, title: diag.message }
+                        { className: markCls }
                     );
                     activeLintMarks.push(mark);
                 } catch(e) {}
@@ -1979,23 +2440,23 @@ function renderDiagnostics(diag) {
         }
     }
 
-    if (!sandboxDiagnosticPill) return;
-    
-    if (!diag) {
-        sandboxDiagnosticPill.className = 'status-diagnostic status-ok';
-        sandboxDiagnosticPill.innerHTML = '<i class="fa-solid fa-circle-check"></i> بايثون: الكود سليم 100%';
-        sandboxDiagnosticPill.title = 'لا توجد أخطاء بناء جملة في الكود';
-        sandboxDiagnosticPill.onclick = null;
-    } else if (diag.type === 'error') {
-        sandboxDiagnosticPill.className = 'status-diagnostic status-error';
-        sandboxDiagnosticPill.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> سطر ${diag.line}: ${diag.message}`;
-        sandboxDiagnosticPill.title = 'انقر للانتقال إلى سطر الخطأ';
-        sandboxDiagnosticPill.onclick = () => goToLine(diag.line);
-    } else {
-        sandboxDiagnosticPill.className = 'status-diagnostic status-warning';
-        sandboxDiagnosticPill.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> سطر ${diag.line}: ${diag.message}`;
-        sandboxDiagnosticPill.title = 'انقر للانتقال إلى سطر التحذير';
-        sandboxDiagnosticPill.onclick = () => goToLine(diag.line);
+    if (sandboxDiagnosticPill) {
+        if (!diag) {
+            sandboxDiagnosticPill.className = 'status-diagnostic status-ok';
+            sandboxDiagnosticPill.innerHTML = '<i class="fa-solid fa-circle-check"></i> بايثون: الكود سليم 100%';
+            sandboxDiagnosticPill.title = 'لا توجد أخطاء بناء جملة في الكود';
+            sandboxDiagnosticPill.onclick = null;
+        } else if (diag.type === 'error') {
+            sandboxDiagnosticPill.className = 'status-diagnostic status-error';
+            sandboxDiagnosticPill.innerHTML = `<i class="fa-solid fa-circle-xmark"></i> سطر ${diag.line}: ${diag.message}`;
+            sandboxDiagnosticPill.title = 'انقر للانتقال إلى سطر الخطأ';
+            sandboxDiagnosticPill.onclick = () => goToLine(diag.line);
+        } else {
+            sandboxDiagnosticPill.className = 'status-diagnostic status-warning';
+            sandboxDiagnosticPill.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> سطر ${diag.line}: ${diag.message}`;
+            sandboxDiagnosticPill.title = 'انقر للانتقال إلى سطر التحذير';
+            sandboxDiagnosticPill.onclick = () => goToLine(diag.line);
+        }
     }
 
     renderLineNumbers(diag);
@@ -2957,82 +3418,559 @@ if (sandboxCodeEditor) {
     });
 }
 
-// قاموس التوثيق السريع للدوال والميثودات بلغة بايثون مع شرح وظيفتها بالعربية
+// قاموس التوثيق السريع للدوال والميثودات والكلمات المفتاحية بلغة بايثون مع شرح وظيفتها بالعربية
 const PYTHON_DOCS = {
-    // الدوال المدمجة الأساسية
-    'print': { type: 'دالة مدمجة (Built-in)', sig: 'print(*objects, sep=" ", end="\\n")', desc: 'طباعة النصوص والقيم والمتغيرات إلى شاشة المخرجات (الكونسول).' },
-    'input': { type: 'دالة مدمجة (Built-in)', sig: 'input(prompt="") -> str', desc: 'استقبال مدخلات نصية تفاعلية من المستخدم عبر لوحة المفاتيح أثناء التشغيل.' },
-    'len': { type: 'دالة مدمجة (Built-in)', sig: 'len(s) -> int', desc: 'إرجاع عدد العناصر في القائمة أو النص أو القاموس أو المصفوفة.' },
-    'range': { type: 'دالة مدمجة (Built-in)', sig: 'range(start, stop[, step])', desc: 'توليد تسلسل عددي؛ تُستخدم بكثرة مع حلقات التكرار for.' },
-    'type': { type: 'دالة مدمجة (Built-in)', sig: 'type(object) -> type', desc: 'معرفة وإرجاع نوع البيانات الخاص بالكائن أو المتغير.' },
-    'int': { type: 'دالة تحويل (Type Casting)', sig: 'int(x=0) -> int', desc: 'تحويل القيمة أو النص إلى عدد صحيح.' },
-    'float': { type: 'دالة تحويل (Type Casting)', sig: 'float(x=0.0) -> float', desc: 'تحويل القيمة أو النص إلى عدد عشري.' },
-    'str': { type: 'دالة تحويل (Type Casting)', sig: 'str(object="") -> str', desc: 'تحويل أي قيمة أو رقم إلى سلسلة نصية (String).' },
-    'bool': { type: 'دالة تحويل (Type Casting)', sig: 'bool(x=False) -> bool', desc: 'إرجاع القيمة المنطقية (True أو False).' },
-    'list': { type: 'دالة منشئ (Constructor)', sig: 'list(iterable=()) -> list', desc: 'إنشاء قائمة جديدة أو تحويل عنصر تكراري إلى قائمة.' },
-    'dict': { type: 'دالة منشئ (Constructor)', sig: 'dict(**kwargs) -> dict', desc: 'إنشاء قاموس لتخزين البيانات بصيغة مفتاح وقيمة (Key: Value).' },
-    'set': { type: 'دالة منشئ (Constructor)', sig: 'set(iterable=()) -> set', desc: 'إنشاء مجموعة من العناصر الفريدة بدون تكرار وبدون ترتيب.' },
-    'tuple': { type: 'دالة منشئ (Constructor)', sig: 'tuple(iterable=()) -> tuple', desc: 'إنشاء صف مرتب وغير قابل للتعديل (Immutable).' },
-    'sum': { type: 'دالة مدمجة (Built-in)', sig: 'sum(iterable, start=0) -> number', desc: 'حساب وإرجاع مجموع كافة الأرقام في القائمة أو الصف.' },
-    'max': { type: 'دالة مدمجة (Built-in)', sig: 'max(iterable) -> value', desc: 'إرجاع أكبر قيمة من بين العناصر المعطاة.' },
-    'min': { type: 'دالة مدمجة (Built-in)', sig: 'min(iterable) -> value', desc: 'إرجاع أصغر قيمة من بين العناصر المعطاة.' },
-    'abs': { type: 'دالة مدمجة (Built-in)', sig: 'abs(x) -> number', desc: 'إرجاع القيمة المطلقة (الموجبة دائماً) للعدد.' },
-    'round': { type: 'دالة مدمجة (Built-in)', sig: 'round(number, ndigits=None) -> number', desc: 'تقريب الرقم العشري إلى أقرب عدد صحيح أو بعدد خانات محددة.' },
-    'sorted': { type: 'دالة مدمجة (Built-in)', sig: 'sorted(iterable, reverse=False) -> list', desc: 'إرجاع قائمة جديدة مرتبة تصاعدياً أو تنازلياً من العناصر.' },
-    'enumerate': { type: 'دالة مدمجة (Built-in)', sig: 'enumerate(iterable, start=0)', desc: 'إرجاع فهرس العنصر وقيمته معاً أثناء التكرار داخل الحلقات.' },
-    'zip': { type: 'دالة مدمجة (Built-in)', sig: 'zip(*iterables)', desc: 'دمج عناصر من قوائم مختلفة في أزواج متطابقة.' },
-    'map': { type: 'دالة مدمجة (Built-in)', sig: 'map(function, iterable, ...)', desc: 'تطبيق دالة معينة على كل عنصر من عناصر المصفوفة.' },
-    'filter': { type: 'دالة مدمجة (Built-in)', sig: 'filter(function, iterable)', desc: 'تصفية واستخراج العناصر التي تحقق شرطاً معيناً.' },
-    'open': { type: 'دالة مدمجة (Built-in)', sig: 'open(file, mode="r")', desc: 'فتح ملف للقراءة أو الكتابة.' },
+    // الدوال المدمجة الأساسية والشائعة (Built-in Functions & Types)
+    'print': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'print(*objects, sep=" ", end="\\n")', desc: 'طباعة النصوص والقيم والمتغيرات إلى شاشة المخرجات (الكونسول).' },
+    'input': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'input(prompt="") -> str', desc: 'استقبال مدخلات نصية تفاعلية من المستخدم عبر لوحة المفاتيح أثناء التشغيل.' },
+    'len': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'len(s) -> int', desc: 'إرجاع عدد العناصر في القائمة أو النص أو القاموس أو الصف.' },
+    'range': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'range(start, stop[, step])', desc: 'توليد تسلسل عددي؛ تُستخدم بكثرة مع حلقات التكرار for.' },
+    'type': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'type(object) -> type', desc: 'معرفة وإرجاع نوع البيانات الخاص بالكائن أو المتغير.' },
+    'int': { kind: 'class', type: 'دالة تحويل (Type Casting)', sig: 'int(x=0, base=10) -> int', desc: 'تحويل القيمة أو النص إلى عدد صحيح.' },
+    'float': { kind: 'class', type: 'دالة تحويل (Type Casting)', sig: 'float(x=0.0) -> float', desc: 'تحويل القيمة أو النص إلى عدد عشري.' },
+    'str': { kind: 'class', type: 'دالة تحويل (Type Casting)', sig: 'str(object="") -> str', desc: 'تحويل أي قيمة أو رقم إلى سلسلة نصية (String).' },
+    'bool': { kind: 'class', type: 'دالة تحويل (Type Casting)', sig: 'bool(x=False) -> bool', desc: 'إرجاع القيمة المنطقية (True أو False).' },
+    'list': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'list(iterable=()) -> list', desc: 'إنشاء قائمة جديدة قابلة للتعديل أو تحويل عنصر تكراري إلى قائمة.' },
+    'dict': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'dict(**kwargs) -> dict', desc: 'إنشاء قاموس لتخزين البيانات بصيغة مفتاح وقيمة (Key: Value).' },
+    'set': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'set(iterable=()) -> set', desc: 'إنشاء مجموعة من العناصر الفريدة بدون تكرار وبدون ترتيب.' },
+    'tuple': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'tuple(iterable=()) -> tuple', desc: 'إنشاء صف مرتب وغير قابل للتعديل (Immutable).' },
+    'frozenset': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'frozenset(iterable=()) -> frozenset', desc: 'إنشاء مجموعة غير قابلة للتعديل (تصلح كمفتاح في القاموس).' },
+    'bytes': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'bytes(source=0) -> bytes', desc: 'إنشاء تسلسل بايتات غير قابل للتعديل.' },
+    'bytearray': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'bytearray(source=0) -> bytearray', desc: 'إنشاء مصفوفة بايتات قابلة للتعديل.' },
+    'complex': { kind: 'class', type: 'دالة منشئ (Constructor)', sig: 'complex(real=0, imag=0) -> complex', desc: 'إنشاء عدد مركب من جزء حقيقي وتخيلي.' },
+    'sum': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'sum(iterable, start=0) -> number', desc: 'حساب وإرجاع مجموع كافة الأرقام في القائمة أو الصف.' },
+    'max': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'max(iterable, *[, key, default])', desc: 'إرجاع أكبر قيمة من بين العناصر المعطاة.' },
+    'min': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'min(iterable, *[, key, default])', desc: 'إرجاع أصغر قيمة من بين العناصر المعطاة.' },
+    'abs': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'abs(x) -> number', desc: 'إرجاع القيمة المطلقة (الموجبة دائماً) للعدد.' },
+    'round': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'round(number, ndigits=None) -> number', desc: 'تقريب الرقم العشري إلى أقرب عدد صحيح أو بعدد خانات محددة.' },
+    'pow': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'pow(base, exp[, mod]) -> number', desc: 'رفع العدد base إلى الأس exp (مع باقي قسمة اختياري).' },
+    'divmod': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'divmod(a, b) -> (a // b, a % b)', desc: 'إرجاع صف يحتوي على ناتج القسمة الصحيحة وباقي القسمة معاً.' },
+    'all': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'all(iterable) -> bool', desc: 'ترجع True إذا كانت جميع عناصر المجموعة صحيحة (أو كانت فارغة).' },
+    'any': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'any(iterable) -> bool', desc: 'ترجع True إذا كان عنصر واحد على الأقل صحيحاً.' },
+    'sorted': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'sorted(iterable, key=None, reverse=False) -> list', desc: 'إرجاع قائمة جديدة مرتبة تصاعدياً أو تنازلياً من العناصر.' },
+    'reversed': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'reversed(seq) -> iterator', desc: 'إرجاع مكرر يعكس ترتيب عناصر التسلسل دون تعديل الأصل.' },
+    'enumerate': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'enumerate(iterable, start=0)', desc: 'إرجاع فهرس العنصر وقيمته معاً أثناء التكرار داخل الحلقات.' },
+    'zip': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'zip(*iterables)', desc: 'دمج عناصر من قوائم مختلفة في أزواج متطابقة.' },
+    'map': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'map(function, iterable, ...)', desc: 'تطبيق دالة معينة على كل عنصر من عناصر المصفوفة.' },
+    'filter': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'filter(function, iterable)', desc: 'تصفية واستخراج العناصر التي تحقق شرطاً معيناً.' },
+    'iter': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'iter(object) -> iterator', desc: 'إنشاء كائن مكرر (Iterator) للمرور على العناصر بالتتابع.' },
+    'next': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'next(iterator[, default])', desc: 'جلب العنصر التالي من المكرر (Iterator).' },
+    'slice': { kind: 'class', type: 'دالة مدمجة (Built-in)', sig: 'slice(start, stop[, step])', desc: 'إنشاء كائن تقطيع (Slice) لتحديد نطاق من الفهارس.' },
+    'chr': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'chr(i) -> str', desc: 'تحويل رمز Unicode الرقمي إلى الحرف المقابل له.' },
+    'ord': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'ord(c) -> int', desc: 'إرجاع الرقم المقابل للحرف في جدول Unicode.' },
+    'bin': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'bin(x) -> str', desc: 'تحويل العدد الصحيح إلى تمثيل ثنائي (0b...).' },
+    'hex': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'hex(x) -> str', desc: 'تحويل العدد الصحيح إلى نظام سداسي عشر (0x...).' },
+    'oct': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'oct(x) -> str', desc: 'تحويل العدد الصحيح إلى نظام ثماني (0o...).' },
+    'repr': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'repr(object) -> str', desc: 'إرجاع تمثيل نصي برمجي رسمي للكائن.' },
+    'ascii': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'ascii(object) -> str', desc: 'إرجاع تمثيل نصي للكائن مع ترميز المحارف غير الإنجليزية.' },
+    'id': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'id(object) -> int', desc: 'إرجاع المعرّف الفريد للكائن في الذاكرة.' },
+    'hash': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'hash(object) -> int', desc: 'حساب قيمة التجزئة (Hash) للكائن إذا كان غير قابل للتعديل.' },
+    'isinstance': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'isinstance(obj, class_or_tuple) -> bool', desc: 'التحقق مما إذا كان الكائن ينتمي إلى نوع بيانات معين.' },
+    'issubclass': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'issubclass(cls, classinfo) -> bool', desc: 'التحقق مما إذا كان الصنف يرث من صنف آخر.' },
+    'callable': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'callable(object) -> bool', desc: 'التحقق مما إذا كان الكائن قابلاً للاستدعاء كدالة.' },
+    'dir': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'dir([object]) -> list', desc: 'عرض قائمة بجميع الميثودات والخصائص المتاحة للكائن.' },
+    'help': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'help([object])', desc: 'عرض التوثيق الإرشادي للدالة أو الكائن.' },
+    'getattr': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'getattr(object, name[, default])', desc: 'جلب قيمة خاصية من الكائن بالاسم النصي.' },
+    'setattr': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'setattr(object, name, value)', desc: 'تعيين قيمة خاصية داخل الكائن بالاسم النصي.' },
+    'hasattr': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'hasattr(object, name) -> bool', desc: 'التحقق مما إذا كان الكائن يمتلك خاصية بالاسم المحدد.' },
+    'delattr': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'delattr(object, name)', desc: 'حذف خاصية من الكائن بالاسم النصي.' },
+    'vars': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'vars([object]) -> dict', desc: 'إرجاع قاموس __dict__ الذي يحتوي على خصائص الكائن.' },
+    'globals': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'globals() -> dict', desc: 'إرجاع قاموس يضم كافة المتغيرات العامة في النطاق الحالي.' },
+    'locals': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'locals() -> dict', desc: 'إرجاع قاموس يضم كافة المتغيرات المحلية الحالية.' },
+    'eval': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'eval(expression)', desc: 'تقييم وتنفيذ تعبير بايثون مكتوب كنص وإرجاع النتيجة.' },
+    'exec': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'exec(object)', desc: 'تنفيذ كود بايثون ديناميكي مكتوب كنص.' },
+    'open': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'open(file, mode="r", encoding=None)', desc: 'فتح ملف للقراءة ("r") أو الكتابة ("w") أو الإضافة ("a").' },
+    'super': { kind: 'function', type: 'دالة مدمجة (Built-in)', sig: 'super()', desc: 'استدعاء ميثودات الصنف الأب (Parent Class) داخل الوراثة.' },
+    'property': { kind: 'class', type: 'دالة مدمجة (Built-in)', sig: 'property(fget=None, fset=None)', desc: 'تعريف خاصية مُدارة داخل الصنف (Class).' },
+    'staticmethod': { kind: 'class', type: 'دالة مدمجة (Built-in)', sig: 'staticmethod(function)', desc: 'تحويل ميثود داخل الصنف إلى ميثود ثابت لا يستقبل self.' },
+    'classmethod': { kind: 'class', type: 'دالة مدمجة (Built-in)', sig: 'classmethod(function)', desc: 'تحويل ميثود إلى ميثود تابع للصنف نفسه يستقبل cls.' },
+    'object': { kind: 'class', type: 'كائن أساسي (Base Class)', sig: 'object()', desc: 'الصنف الأساسي الذي ترث منه جميع الكائنات في بايثون.' },
 
-    // ميثودات النصوص (String Methods)
-    'lower': { type: 'ميثود نصوص (str.lower)', sig: 'str.lower() -> str', desc: 'تحويل كافة أحرف النص إلى أحرف صغيرة (Lowercase).' },
-    'upper': { type: 'ميثود نصوص (str.upper)', sig: 'str.upper() -> str', desc: 'تحويل كافة أحرف النص إلى أحرف كبيرة (Uppercase).' },
-    'capitalize': { type: 'ميثود نصوص (str.capitalize)', sig: 'str.capitalize() -> str', desc: 'تحويل الحرف الأول فقط من النص إلى حرف كبير.' },
-    'title': { type: 'ميثود نصوص (str.title)', sig: 'str.title() -> str', desc: 'تحويل الحرف الأول من كل كلمة في النص إلى حرف كبير.' },
-    'strip': { type: 'ميثود نصوص (str.strip)', sig: 'str.strip([chars]) -> str', desc: 'إزالة المسافات الفارغة أو المحارف المحددة من البداية والنهاية.' },
-    'lstrip': { type: 'ميثود نصوص (str.lstrip)', sig: 'str.lstrip([chars]) -> str', desc: 'إزالة المسافات الفارغة من بداية النص جهة اليسار.' },
-    'rstrip': { type: 'ميثود نصوص (str.rstrip)', sig: 'str.rstrip([chars]) -> str', desc: 'إزالة المسافات الفارغة من نهاية النص جهة اليمين.' },
-    'split': { type: 'ميثود نصوص (str.split)', sig: 'str.split(sep=None, maxsplit=-1) -> list', desc: 'تقطيع النص إلى قائمة من الكلمات بناءً على فاصل محدد.' },
-    'join': { type: 'ميثود نصوص (str.join)', sig: 'str.join(iterable) -> str', desc: 'ربط عناصر القائمة معاً في نص واحد باستخدام الفاصل المطلوب.' },
-    'replace': { type: 'ميثود نصوص (str.replace)', sig: 'str.replace(old, new[, count]) -> str', desc: 'استبدال كلمة أو حرف بنص جديد داخل السلسلة النصية.' },
-    'find': { type: 'ميثود نصوص (str.find)', sig: 'str.find(sub[, start[, end]]) -> int', desc: 'البحث عن موقع أول ظهور لنص فرعي، ويرجع -1 إذا لم يجده.' },
-    'index': { type: 'ميثود (obj.index)', sig: 'obj.index(sub) -> int', desc: 'إرجاع موقع أول ظهور للعنصر أو النص الفرعي (ويثير خطأ إن لم يوجد).' },
-    'count': { type: 'ميثود (obj.count)', sig: 'obj.count(sub) -> int', desc: 'حساب عدد مرات تكرار العنصر أو الكلمة داخل النص أو القائمة.' },
-    'startswith': { type: 'ميثود نصوص (str.startswith)', sig: 'str.startswith(prefix) -> bool', desc: 'التحقق مما إذا كان النص يبدأ بالبادئة المحددة (True أو False).' },
-    'endswith': { type: 'ميثود نصوص (str.endswith)', sig: 'str.endswith(suffix) -> bool', desc: 'التحقق مما إذا كان النص ينتهي بالخاتمة المحددة (True أو False).' },
-    'isdigit': { type: 'ميثود نصوص (str.isdigit)', sig: 'str.isdigit() -> bool', desc: 'التحقق مما إذا كانت كافة محارف النص أرقاماً عددية.' },
-    'isalpha': { type: 'ميثود نصوص (str.isalpha)', sig: 'str.isalpha() -> bool', desc: 'التحقق مما إذا كانت كافة محارف النص حروفاً أبجدية فقط.' },
-    'isalnum': { type: 'ميثود نصوص (str.isalnum)', sig: 'str.isalnum() -> bool', desc: 'التحقق مما إذا كان النص يتكون من حروف وأرقام فقط دون رموز.' },
-    'format': { type: 'ميثود نصوص (str.format)', sig: 'str.format(*args, **kwargs) -> str', desc: 'تنسيق النصوص ودمج المتغيرات داخل الأقواس المعقوفة {}.' },
+    // الكلمات المفتاحية والثوابت
+    'True': { kind: 'keyword', type: 'ثابت منطقي (bool)', sig: 'True', desc: 'القيمة المنطقية الصحيحة.' },
+    'False': { kind: 'keyword', type: 'ثابت منطقي (bool)', sig: 'False', desc: 'القيمة المنطقية الخاطئة.' },
+    'None': { kind: 'keyword', type: 'قيمة فارغة (NoneType)', sig: 'None', desc: 'يمثل غياب القيمة أو العدم في بايثون.' },
+    'def': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'def name(params):', desc: 'تعريف دالة جديدة في بايثون.' },
+    'class': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'class Name:', desc: 'تعريف صنف (Class) جديد للبرمجة الكائنية.' },
+    'return': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'return value', desc: 'إنهاء الدالة وإرجاع قيمة للمستدعي.' },
+    'if': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'if condition:', desc: 'تنفيذ كتلة برمجية عند تحقق الشرط.' },
+    'elif': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'elif condition:', desc: 'شرط بديل يُفحص إذا لم يتحقق الشرط السابق.' },
+    'else': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'else:', desc: 'كتلة تُنفذ إذا لم يتحقق أي من الشروط السابقة.' },
+    'for': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'for item in iterable:', desc: 'حلقة تكرار تمر على كل عنصر في القائمة أو التسلسل.' },
+    'while': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'while condition:', desc: 'حلقة تكرار تستمر ما دام الشرط صحيحاً.' },
+    'break': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'break', desc: 'إيقاف حلقة التكرار والخروج منها فوراً.' },
+    'continue': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'continue', desc: 'تخطي الدورة الحالية والانتقال للدورة التالية في الحلقة.' },
+    'pass': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'pass', desc: 'عملية فارغة تُستخدم كعنصر نائب في الكتل الفارغة.' },
+    'try': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'try:', desc: 'تجربة تنفيذ كود قد ينتج عنه خطأ لالتقاطه.' },
+    'except': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'except Exception as e:', desc: 'معالجة الخطأ في حال حدوثه داخل كتلة try.' },
+    'finally': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'finally:', desc: 'كتلة تُنفذ دائماً سواء حدث خطأ أم لا.' },
+    'raise': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'raise Exception("msg")', desc: 'إطلاق استثناء (خطأ) يدوياً في الكود.' },
+    'with': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'with expr as var:', desc: 'إدارة الموارد (مثل الملفات) وإغلاقها تلقائياً.' },
+    'lambda': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'lambda args: expr', desc: 'إنشاء دالة صغيرة مجهولة الاسم في سطر واحد.' },
+    'import': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'import module', desc: 'استيراد مكتبة أو وحدة برمجية لاستخدام دوالها.' },
+    'from': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'from module import item', desc: 'استيراد دالة أو عنصر محدد من مكتبة معينة.' },
+    'as': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'import module as alias', desc: 'إعطاء اسم مختصر للمكتبة أو المتغير المستورد.' },
+    'in': { kind: 'keyword', type: 'معامل عضوية', sig: 'x in seq', desc: 'التحقق من وجود عنصر داخل قائمة أو نص أو قاموس.' },
+    'is': { kind: 'keyword', type: 'معامل هوية', sig: 'a is b', desc: 'التحقق من أن المتغيرين يشيران لنفس الكائن في الذاكرة.' },
+    'not': { kind: 'keyword', type: 'معامل منطقي', sig: 'not condition', desc: 'عكس القيمة المنطقية للشرط.' },
+    'and': { kind: 'keyword', type: 'معامل منطقي', sig: 'a and b', desc: 'تتحقق إذا كان كلا الشرطين صحيحاً.' },
+    'or': { kind: 'keyword', type: 'معامل منطقي', sig: 'a or b', desc: 'تتحقق إذا كان أحد الشرطين صحيحاً على الأقل.' },
+    'yield': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'yield value', desc: 'إرجاع قيمة من دالة مولد (Generator) مع حفظ حالتها.' },
+    'del': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'del obj', desc: 'حذف متغير أو عنصر من القائمة أو القاموس.' },
+    'global': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'global var', desc: 'الإشارة إلى متغير عام لتعديله من داخل دالة.' },
+    'nonlocal': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'nonlocal var', desc: 'الإشارة إلى متغير في النطاق الخارجي للدالة المتداخلة.' },
+    'assert': { kind: 'keyword', type: 'كلمة مفتاحية', sig: 'assert cond, msg', desc: 'التأكد من صحة شرط وإثارة AssertionError عند فشله.' },
 
-    // ميثودات القوائم (List Methods)
-    'append': { type: 'ميثود قوائم (list.append)', sig: 'list.append(x)', desc: 'إضافة عنصر جديد إلى نهاية القائمة مباشرة.' },
-    'extend': { type: 'ميثود قوائم (list.extend)', sig: 'list.extend(iterable)', desc: 'توسيع القائمة بإضافة عناصر قائمة أخرى إلى نهايتها.' },
-    'insert': { type: 'ميثود قوائم (list.insert)', sig: 'list.insert(i, x)', desc: 'إدراج عنصر جديد في موقع (فهرس) محدد داخل القائمة.' },
-    'remove': { type: 'ميثود حذف (obj.remove)', sig: 'obj.remove(x)', desc: 'حذف أول ظهور للعنصر المحدد من القائمة أو المجموعة.' },
-    'pop': { type: 'ميثود استخراج (obj.pop)', sig: 'obj.pop([i]) -> item', desc: 'حذف وإرجاع العنصر من الموقع المحدد (أو العنصر الأخير تلقائياً).' },
-    'clear': { type: 'ميثود تفريغ (obj.clear)', sig: 'obj.clear()', desc: 'مسح وإفراغ كافة العناصر من القائمة أو القاموس أو المجموعة.' },
-    'sort': { type: 'ميثود ترتيب (list.sort)', sig: 'list.sort(key=None, reverse=False)', desc: 'ترتيب عناصر القائمة تصاعدياً أو تنازلياً في مكانها.' },
-    'reverse': { type: 'ميثود عكس (list.reverse)', sig: 'list.reverse()', desc: 'عكس ترتيب عناصر القائمة بالكامل في مكانها.' },
-    'copy': { type: 'ميثود نسخ (obj.copy)', sig: 'obj.copy()', desc: 'إنشاء نسخة سطحية (Shallow Copy) مستقلة من الكائن.' },
-
-    // ميثودات القواميس (Dictionary Methods)
-    'get': { type: 'ميثود قواميس (dict.get)', sig: 'dict.get(key, default=None) -> value', desc: 'جلب قيمة المفتاح بأمان دون إثارة خطأ إذا لم يكن المفتاح موجوداً.' },
-    'keys': { type: 'ميثود قواميس (dict.keys)', sig: 'dict.keys() -> dict_keys', desc: 'إرجاع عرض يحتوي على كافة مفاتيح القاموس.' },
-    'values': { type: 'ميثود قواميس (dict.values)', sig: 'dict.values() -> dict_values', desc: 'إرجاع عرض يحتوي على كافة قيم القاموس.' },
-    'items': { type: 'ميثود قواميس (dict.items)', sig: 'dict.items() -> dict_items', desc: 'إرجاع أزواج (المفتاح، القيمة) للقاموس للاستخدام في الحلقات.' },
-    'update': { type: 'ميثود قواميس (dict.update)', sig: 'dict.update([other])', desc: 'تحديث بيانات القاموس بإضافة مفاتيح وقيم من قاموس آخر.' },
-    'setdefault': { type: 'ميثود قواميس (dict.setdefault)', sig: 'dict.setdefault(key, default=None)', desc: 'إرجاع قيمة المفتاح؛ وإذا لم يوجد، يتم تعيينه بالقيمة الافتراضية.' },
-
-    // دوال الوحدات الشائعة (math / random)
-    'sqrt': { type: 'دالة رياضية (math.sqrt)', sig: 'math.sqrt(x) -> float', desc: 'حساب وإرجاع الجذر التربيعي للعدد الموجب x.' },
-    'randint': { type: 'دالة عشوائية (random.randint)', sig: 'random.randint(a, b) -> int', desc: 'توليد رقم صحيح عشوائي يقع بين a و b شاملاً الطرفين.' },
-    'choice': { type: 'دالة عشوائية (random.choice)', sig: 'random.choice(seq)', desc: 'اختيار عنصر عشوائي واحد من تسلسل أو قائمة معينة.' },
-    'shuffle': { type: 'دالة عشوائية (random.shuffle)', sig: 'random.shuffle(x)', desc: 'خلط وإعادة ترتيب عناصر القائمة عشوائياً في مكانها.' }
+    // استثناءات شائعة
+    'Exception': { kind: 'class', type: 'استثناء (Exception)', sig: 'Exception(*args)', desc: 'الصنف الأساسي لكافة الأخطاء والاستثناءات الشائعة.' },
+    'ValueError': { kind: 'class', type: 'استثناء (Exception)', sig: 'ValueError(*args)', desc: 'خطأ ينتج عند تمرير قيمة غير صالحة رغم صحة نوعها.' },
+    'TypeError': { kind: 'class', type: 'استثناء (Exception)', sig: 'TypeError(*args)', desc: 'خطأ ينتج عن عدم توافق نوع البيانات مع العملية.' },
+    'KeyError': { kind: 'class', type: 'استثناء (Exception)', sig: 'KeyError(*args)', desc: 'خطأ يحدث عند البحث عن مفتاح غير موجود في القاموس.' },
+    'IndexError': { kind: 'class', type: 'استثناء (Exception)', sig: 'IndexError(*args)', desc: 'خطأ يحدث عند طلب فهرس خارج حدود القائمة أو النص.' },
+    'AttributeError': { kind: 'class', type: 'استثناء (Exception)', sig: 'AttributeError(*args)', desc: 'خطأ يحدث عند طلب ميثود أو خاصية غير موجودة في الكائن.' },
+    'ZeroDivisionError': { kind: 'class', type: 'استثناء (Exception)', sig: 'ZeroDivisionError(*args)', desc: 'خطأ يحدث عند القسمة على صفر.' },
+    'NameError': { kind: 'class', type: 'استثناء (Exception)', sig: 'NameError(*args)', desc: 'خطأ يحدث عند استخدام متغير أو دالة غير معرّفة.' }
 };
 
-// إظهار كارت التلميحات الذكية للوظائف والميثودات عند تحريك الفأرة فوق الكلمة (Hover Card)
+// ميثودات وخصائص كل كائن في بايثون (لعرض الميثودات الخاصة بكل نوع فقط عند كتابة النقطة '.')
+const PYTHON_TYPE_METHODS = {
+    str: [
+        { name: 'lower', kind: 'method', sig: 'str.lower() -> str', desc: 'تحويل كافة أحرف النص إلى أحرف صغيرة.', returns: 'str' },
+        { name: 'upper', kind: 'method', sig: 'str.upper() -> str', desc: 'تحويل كافة أحرف النص إلى أحرف كبيرة.', returns: 'str' },
+        { name: 'capitalize', kind: 'method', sig: 'str.capitalize() -> str', desc: 'تحويل الحرف الأول فقط إلى حرف كبير والباقي صغير.', returns: 'str' },
+        { name: 'title', kind: 'method', sig: 'str.title() -> str', desc: 'تحويل الحرف الأول من كل كلمة إلى حرف كبير.', returns: 'str' },
+        { name: 'swapcase', kind: 'method', sig: 'str.swapcase() -> str', desc: 'عكس حالة الأحرف (الكبير يصبح صغيراً والعكس).', returns: 'str' },
+        { name: 'casefold', kind: 'method', sig: 'str.casefold() -> str', desc: 'تحويل النص لأحرف صغيرة بشكل شامل للمقارنة الدقيقة.', returns: 'str' },
+        { name: 'strip', kind: 'method', sig: 'str.strip([chars]) -> str', desc: 'إزالة المسافات أو المحارف المحددة من البداية والنهاية.', returns: 'str' },
+        { name: 'lstrip', kind: 'method', sig: 'str.lstrip([chars]) -> str', desc: 'إزالة المسافات أو المحارف من بداية النص (اليسار).', returns: 'str' },
+        { name: 'rstrip', kind: 'method', sig: 'str.rstrip([chars]) -> str', desc: 'إزالة المسافات أو المحارف من نهاية النص (اليمين).', returns: 'str' },
+        { name: 'split', kind: 'method', sig: 'str.split(sep=None, maxsplit=-1) -> list', desc: 'تقطيع النص إلى قائمة كلمات بناءً على الفاصل المحدد.', returns: 'list' },
+        { name: 'rsplit', kind: 'method', sig: 'str.rsplit(sep=None, maxsplit=-1) -> list', desc: 'تقطيع النص إلى قائمة بدءاً من اليمين.', returns: 'list' },
+        { name: 'splitlines', kind: 'method', sig: 'str.splitlines(keepends=False) -> list', desc: 'تقسيم النص متعدد الأسطر إلى قائمة أسطر.', returns: 'list' },
+        { name: 'join', kind: 'method', sig: 'str.join(iterable) -> str', desc: 'دمج عناصر قائمة نصوص في نص واحد باستخدام هذا الفاصل.', returns: 'str' },
+        { name: 'replace', kind: 'method', sig: 'str.replace(old, new[, count]) -> str', desc: 'استبدال نص قديم بنص جديد داخل السلسلة.', returns: 'str' },
+        { name: 'find', kind: 'method', sig: 'str.find(sub[, start[, end]]) -> int', desc: 'البحث عن موقع نص فرعي (يرجع -1 إن لم يوجد).', returns: 'int' },
+        { name: 'rfind', kind: 'method', sig: 'str.rfind(sub[, start[, end]]) -> int', desc: 'البحث عن آخر ظهور لنص فرعي (يرجع -1 إن لم يوجد).', returns: 'int' },
+        { name: 'index', kind: 'method', sig: 'str.index(sub[, start[, end]]) -> int', desc: 'إرجاع فهرس أول ظهور لنص فرعي (يثير ValueError إن لم يوجد).', returns: 'int' },
+        { name: 'rindex', kind: 'method', sig: 'str.rindex(sub[, start[, end]]) -> int', desc: 'إرجاع فهرس آخر ظهور لنص فرعي.', returns: 'int' },
+        { name: 'count', kind: 'method', sig: 'str.count(sub[, start[, end]]) -> int', desc: 'حساب عدد مرات تكرار نص فرعي داخل النص.', returns: 'int' },
+        { name: 'startswith', kind: 'method', sig: 'str.startswith(prefix) -> bool', desc: 'التحقق مما إذا كان النص يبدأ بالبادئة المحددة.', returns: 'bool' },
+        { name: 'endswith', kind: 'method', sig: 'str.endswith(suffix) -> bool', desc: 'التحقق مما إذا كان النص ينتهي بالخاتمة المحددة.', returns: 'bool' },
+        { name: 'isdigit', kind: 'method', sig: 'str.isdigit() -> bool', desc: 'التحقق من أن جميع محارف النص أرقام.', returns: 'bool' },
+        { name: 'isalpha', kind: 'method', sig: 'str.isalpha() -> bool', desc: 'التحقق من أن جميع محارف النص حروف أبجدية فقط.', returns: 'bool' },
+        { name: 'isalnum', kind: 'method', sig: 'str.isalnum() -> bool', desc: 'التحقق من أن النص يتكون من حروف وأرقام فقط.', returns: 'bool' },
+        { name: 'isnumeric', kind: 'method', sig: 'str.isnumeric() -> bool', desc: 'التحقق من أن جميع محارف النص رقمية.', returns: 'bool' },
+        { name: 'isdecimal', kind: 'method', sig: 'str.isdecimal() -> bool', desc: 'التحقق من أن جميع المحارف أرقام عشرية.', returns: 'bool' },
+        { name: 'islower', kind: 'method', sig: 'str.islower() -> bool', desc: 'التحقق من أن جميع الحروف في النص صغيرة.', returns: 'bool' },
+        { name: 'isupper', kind: 'method', sig: 'str.isupper() -> bool', desc: 'التحقق من أن جميع الحروف في النص كبيرة.', returns: 'bool' },
+        { name: 'isspace', kind: 'method', sig: 'str.isspace() -> bool', desc: 'التحقق من أن النص يحتوي على مسافات بيضاء فقط.', returns: 'bool' },
+        { name: 'istitle', kind: 'method', sig: 'str.istitle() -> bool', desc: 'التحقق من أن كل كلمة تبدأ بحرف كبير.', returns: 'bool' },
+        { name: 'format', kind: 'method', sig: 'str.format(*args, **kwargs) -> str', desc: 'تنسيق النص وإدراج المتغيرات مكان الأقواس {}.', returns: 'str' },
+        { name: 'center', kind: 'method', sig: 'str.center(width[, fillchar]) -> str', desc: 'توسيط النص ضمن عرض محدد مع ملء الجوانب.', returns: 'str' },
+        { name: 'ljust', kind: 'method', sig: 'str.ljust(width[, fillchar]) -> str', desc: 'محاذاة النص لليسار ضمن عرض محدد.', returns: 'str' },
+        { name: 'rjust', kind: 'method', sig: 'str.rjust(width[, fillchar]) -> str', desc: 'محاذاة النص لليمين ضمن عرض محدد.', returns: 'str' },
+        { name: 'zfill', kind: 'method', sig: 'str.zfill(width) -> str', desc: 'ملء يسار النص بالأصفار حتى يصل للطول المطلوب.', returns: 'str' },
+        { name: 'partition', kind: 'method', sig: 'str.partition(sep) -> tuple', desc: 'تقسيم النص إلى 3 أجزاء (قبل الفاصل، الفاصل، بعده).', returns: 'tuple' },
+        { name: 'rpartition', kind: 'method', sig: 'str.rpartition(sep) -> tuple', desc: 'تقسيم النص إلى 3 أجزاء عند آخر ظهور للفاصل.', returns: 'tuple' },
+        { name: 'removeprefix', kind: 'method', sig: 'str.removeprefix(prefix) -> str', desc: 'حذف البادئة المحددة من بداية النص إن وُجدت.', returns: 'str' },
+        { name: 'removesuffix', kind: 'method', sig: 'str.removesuffix(suffix) -> str', desc: 'حذف اللاحقة المحددة من نهاية النص إن وُجدت.', returns: 'str' },
+        { name: 'encode', kind: 'method', sig: 'str.encode(encoding="utf-8") -> bytes', desc: 'تحويل النص إلى بايتات حسب الترميز المطلوب.', returns: 'bytes' }
+    ],
+    list: [
+        { name: 'append', kind: 'method', sig: 'list.append(x)', desc: 'إضافة عنصر واحد إلى نهاية القائمة.', returns: 'None' },
+        { name: 'extend', kind: 'method', sig: 'list.extend(iterable)', desc: 'إضافة جميع عناصر مجموعة أو قائمة أخرى إلى نهاية القائمة.', returns: 'None' },
+        { name: 'insert', kind: 'method', sig: 'list.insert(i, x)', desc: 'إدراج عنصر جديد في الفهرس المحدد i.', returns: 'None' },
+        { name: 'remove', kind: 'method', sig: 'list.remove(x)', desc: 'حذف أول ظهور للعنصر x من القائمة (يثير ValueError إن لم يوجد).', returns: 'None' },
+        { name: 'pop', kind: 'method', sig: 'list.pop([i]) -> item', desc: 'حذف وإرجاع العنصر عند الفهرس i (أو العنصر الأخير افتراضياً).' },
+        { name: 'clear', kind: 'method', sig: 'list.clear()', desc: 'حذف جميع العناصر وإفراغ القائمة بالكامل.', returns: 'None' },
+        { name: 'index', kind: 'method', sig: 'list.index(x[, start[, end]]) -> int', desc: 'إرجاع فهرس أول ظهور للعنصر x في القائمة.', returns: 'int' },
+        { name: 'count', kind: 'method', sig: 'list.count(x) -> int', desc: 'حساب عدد مرات تكرار العنصر x في القائمة.', returns: 'int' },
+        { name: 'sort', kind: 'method', sig: 'list.sort(key=None, reverse=False)', desc: 'ترتيب عناصر القائمة تصاعدياً أو تنازلياً في مكانها.', returns: 'None' },
+        { name: 'reverse', kind: 'method', sig: 'list.reverse()', desc: 'عكس ترتيب عناصر القائمة في مكانها.', returns: 'None' },
+        { name: 'copy', kind: 'method', sig: 'list.copy() -> list', desc: 'إرجاع نسخة سطحية مستقلة من القائمة.', returns: 'list' }
+    ],
+    tuple: [
+        { name: 'count', kind: 'method', sig: 'tuple.count(value) -> int', desc: 'حساب عدد مرات تكرار القيمة داخل الصف (tuple).', returns: 'int' },
+        { name: 'index', kind: 'method', sig: 'tuple.index(value[, start[, stop]]) -> int', desc: 'إرجاع فهرس أول ظهور للقيمة داخل الصف.', returns: 'int' }
+    ],
+    dict: [
+        { name: 'get', kind: 'method', sig: 'dict.get(key, default=None)', desc: 'جلب قيمة المفتاح بأمان دون إثارة KeyError إذا لم يوجد.' },
+        { name: 'keys', kind: 'method', sig: 'dict.keys() -> dict_keys', desc: 'إرجاع جميع مفاتيح القاموس.' },
+        { name: 'values', kind: 'method', sig: 'dict.values() -> dict_values', desc: 'إرجاع جميع قيم القاموس.' },
+        { name: 'items', kind: 'method', sig: 'dict.items() -> dict_items', desc: 'إرجاع أزواج (المفتاح، القيمة) للاستخدام في الحلقات.' },
+        { name: 'update', kind: 'method', sig: 'dict.update([other])', desc: 'تحديث القاموس وإضافة أزواج مفتاح/قيمة من قاموس آخر.', returns: 'None' },
+        { name: 'pop', kind: 'method', sig: 'dict.pop(key[, default])', desc: 'حذف المفتاح وإرجاع قيمته من القاموس.' },
+        { name: 'popitem', kind: 'method', sig: 'dict.popitem() -> (key, value)', desc: 'حذف وإرجاع آخر زوج (مفتاح، قيمة) أُضيف للقاموس.', returns: 'tuple' },
+        { name: 'setdefault', kind: 'method', sig: 'dict.setdefault(key, default=None)', desc: 'إرجاع قيمة المفتاح أو إضافته بالقيمة الافتراضية إن لم يوجد.' },
+        { name: 'clear', kind: 'method', sig: 'dict.clear()', desc: 'مسح جميع المفاتيح والقيم من القاموس.', returns: 'None' },
+        { name: 'copy', kind: 'method', sig: 'dict.copy() -> dict', desc: 'إنشاء نسخة سطحية مستقلة من القاموس.', returns: 'dict' },
+        { name: 'fromkeys', kind: 'method', sig: 'dict.fromkeys(iterable, value=None) -> dict', desc: 'إنشاء قاموس جديد من قائمة مفاتيح بقيمة مبدئية موحدة.', returns: 'dict' }
+    ],
+    set: [
+        { name: 'add', kind: 'method', sig: 'set.add(elem)', desc: 'إضافة عنصر جديد إلى المجموعة (إن لم يكن موجوداً).', returns: 'None' },
+        { name: 'remove', kind: 'method', sig: 'set.remove(elem)', desc: 'حذف العنصر من المجموعة (يثير KeyError إن لم يوجد).', returns: 'None' },
+        { name: 'discard', kind: 'method', sig: 'set.discard(elem)', desc: 'حذف العنصر من المجموعة بأمان دون خطأ إذا لم يكن موجوداً.', returns: 'None' },
+        { name: 'pop', kind: 'method', sig: 'set.pop() -> elem', desc: 'حذف وإرجاع عنصر عشوائي من المجموعة.' },
+        { name: 'clear', kind: 'method', sig: 'set.clear()', desc: 'حذف جميع العناصر من المجموعة.', returns: 'None' },
+        { name: 'copy', kind: 'method', sig: 'set.copy() -> set', desc: 'إنشاء نسخة مستقلة من المجموعة.', returns: 'set' },
+        { name: 'union', kind: 'method', sig: 'set.union(*others) -> set', desc: 'إرجاع مجموعة جديدة تضم اتحاد عناصر المجموعتين.', returns: 'set' },
+        { name: 'intersection', kind: 'method', sig: 'set.intersection(*others) -> set', desc: 'إرجاع العناصر المشتركة فقط بين المجموعات.', returns: 'set' },
+        { name: 'difference', kind: 'method', sig: 'set.difference(*others) -> set', desc: 'إرجاع العناصر الموجودة في هذه المجموعة وغير موجودة في الأخرى.', returns: 'set' },
+        { name: 'symmetric_difference', kind: 'method', sig: 'set.symmetric_difference(other) -> set', desc: 'إرجاع العناصر غير المشتركة بين المجموعتين.', returns: 'set' },
+        { name: 'update', kind: 'method', sig: 'set.update(*others)', desc: 'إضافة عناصر مجموعات أخرى إلى هذه المجموعة.', returns: 'None' },
+        { name: 'intersection_update', kind: 'method', sig: 'set.intersection_update(*others)', desc: 'الاحتفاظ بالعناصر المشتركة فقط داخل نفس المجموعة.', returns: 'None' },
+        { name: 'difference_update', kind: 'method', sig: 'set.difference_update(*others)', desc: 'إزالة العناصر الموجودة في المجموعات الأخرى.', returns: 'None' },
+        { name: 'symmetric_difference_update', kind: 'method', sig: 'set.symmetric_difference_update(other)', desc: 'تحديث المجموعة بالعناصر غير المشتركة بينهما.', returns: 'None' },
+        { name: 'issubset', kind: 'method', sig: 'set.issubset(other) -> bool', desc: 'التحقق من أن هذه المجموعة جزء من المجموعة الأخرى.', returns: 'bool' },
+        { name: 'issuperset', kind: 'method', sig: 'set.issuperset(other) -> bool', desc: 'التحقق من أن هذه المجموعة تحوي جميع عناصر الأخرى.', returns: 'bool' },
+        { name: 'isdisjoint', kind: 'method', sig: 'set.isdisjoint(other) -> bool', desc: 'التحقق من عدم وجود أي عناصر مشتركة بين المجموعتين.', returns: 'bool' }
+    ],
+    int: [
+        { name: 'bit_length', kind: 'method', sig: 'int.bit_length() -> int', desc: 'عدد البتات اللازمة لتمثيل العدد الصحيح بالنظام الثنائي.', returns: 'int' },
+        { name: 'to_bytes', kind: 'method', sig: 'int.to_bytes(length, byteorder) -> bytes', desc: 'تحويل العدد الصحيح إلى مصفوفة بايتات.', returns: 'bytes' },
+        { name: 'from_bytes', kind: 'method', sig: 'int.from_bytes(bytes, byteorder) -> int', desc: 'تحويل مصفوفة بايتات إلى عدد صحيح.', returns: 'int' },
+        { name: 'as_integer_ratio', kind: 'method', sig: 'int.as_integer_ratio() -> (int, int)', desc: 'إرجاع نسبة العدد كزوج (بسط، مقام).', returns: 'tuple' }
+    ],
+    float: [
+        { name: 'is_integer', kind: 'method', sig: 'float.is_integer() -> bool', desc: 'التحقق مما إذا كان العدد العشري يساوي عدداً صحيحاً (مثل 5.0).', returns: 'bool' },
+        { name: 'as_integer_ratio', kind: 'method', sig: 'float.as_integer_ratio() -> (int, int)', desc: 'تمثيل العدد العشري ككسر من عددين صحيحين.', returns: 'tuple' },
+        { name: 'hex', kind: 'method', sig: 'float.hex() -> str', desc: 'تمثيل العدد العشري بنظام سداسي عشر.', returns: 'str' }
+    ],
+    file: [
+        { name: 'read', kind: 'method', sig: 'file.read(size=-1) -> str', desc: 'قراءة محتوى الملف بالكامل أو بعدد محدد من المحارف.', returns: 'str' },
+        { name: 'readline', kind: 'method', sig: 'file.readline() -> str', desc: 'قراءة سطر واحد فقط من الملف.', returns: 'str' },
+        { name: 'readlines', kind: 'method', sig: 'file.readlines() -> list', desc: 'قراءة كافة أسطر الملف وإرجاعها في قائمة.', returns: 'list' },
+        { name: 'write', kind: 'method', sig: 'file.write(text) -> int', desc: 'كتابة نص إلى داخل الملف.', returns: 'int' },
+        { name: 'writelines', kind: 'method', sig: 'file.writelines(lines)', desc: 'كتابة قائمة من السطور النصية إلى الملف.', returns: 'None' },
+        { name: 'close', kind: 'method', sig: 'file.close()', desc: 'إغلاق الملف وتحريره من الذاكرة.', returns: 'None' }
+    ],
+    math: [
+        { name: 'sqrt', kind: 'function', sig: 'math.sqrt(x) -> float', desc: 'حساب الجذر التربيعي للعدد.', returns: 'float' },
+        { name: 'pow', kind: 'function', sig: 'math.pow(x, y) -> float', desc: 'حساب x مرفوعاً للأس y كعدد عشري.', returns: 'float' },
+        { name: 'ceil', kind: 'function', sig: 'math.ceil(x) -> int', desc: 'تقريب العدد للأعلى إلى أقرب عدد صحيح.', returns: 'int' },
+        { name: 'floor', kind: 'function', sig: 'math.floor(x) -> int', desc: 'تقريب العدد للأسفل إلى أقرب عدد صحيح.', returns: 'int' },
+        { name: 'factorial', kind: 'function', sig: 'math.factorial(n) -> int', desc: 'حساب مضروب العدد الصحيح n!.', returns: 'int' },
+        { name: 'gcd', kind: 'function', sig: 'math.gcd(*integers) -> int', desc: 'حساب القاسم المشترك الأكبر.', returns: 'int' },
+        { name: 'sin', kind: 'function', sig: 'math.sin(x) -> float', desc: 'حساب جيب الزاوية (بالراديان).', returns: 'float' },
+        { name: 'cos', kind: 'function', sig: 'math.cos(x) -> float', desc: 'حساب جيب تمام الزاوية (بالراديان).', returns: 'float' },
+        { name: 'tan', kind: 'function', sig: 'math.tan(x) -> float', desc: 'حساب ظل الزاوية (بالراديان).', returns: 'float' },
+        { name: 'log', kind: 'function', sig: 'math.log(x[, base]) -> float', desc: 'حساب اللوغاريتم الطبيعي أو للأساس المحدد.', returns: 'float' },
+        { name: 'log10', kind: 'function', sig: 'math.log10(x) -> float', desc: 'حساب اللوغاريتم للأساس 10.', returns: 'float' },
+        { name: 'radians', kind: 'function', sig: 'math.radians(x) -> float', desc: 'تحويل الزاوية من درجات إلى راديان.', returns: 'float' },
+        { name: 'degrees', kind: 'function', sig: 'math.degrees(x) -> float', desc: 'تحويل الزاوية من راديان إلى درجات.', returns: 'float' },
+        { name: 'pi', kind: 'constant', sig: 'math.pi = 3.14159265...', desc: 'الثابت الرياضي ط (Pi).', returns: 'float' },
+        { name: 'e', kind: 'constant', sig: 'math.e = 2.71828182...', desc: 'ثابت أويلر الرياضي (e).', returns: 'float' }
+    ],
+    random: [
+        { name: 'randint', kind: 'function', sig: 'random.randint(a, b) -> int', desc: 'توليد عدد صحيح عشوائي بين a و b شاملاً الطرفين.', returns: 'int' },
+        { name: 'randrange', kind: 'function', sig: 'random.randrange(start, stop[, step]) -> int', desc: 'اختيار عدد صحيح عشوائي من نطاق range.', returns: 'int' },
+        { name: 'random', kind: 'function', sig: 'random.random() -> float', desc: 'توليد عدد عشري عشوائي بين 0.0 و 1.0.', returns: 'float' },
+        { name: 'uniform', kind: 'function', sig: 'random.uniform(a, b) -> float', desc: 'توليد عدد عشري عشوائي بين a و b.', returns: 'float' },
+        { name: 'choice', kind: 'function', sig: 'random.choice(seq)', desc: 'اختيار عنصر عشوائي واحد من القائمة أو التسلسل.' },
+        { name: 'choices', kind: 'function', sig: 'random.choices(population, k=1) -> list', desc: 'اختيار k عناصر عشوائية مع إمكانية التكرار.', returns: 'list' },
+        { name: 'sample', kind: 'function', sig: 'random.sample(population, k) -> list', desc: 'اختيار عينة عشوائية من k عناصر بدون تكرار.', returns: 'list' },
+        { name: 'shuffle', kind: 'function', sig: 'random.shuffle(x)', desc: 'خلط ترتيب عناصر القائمة عشوائياً في مكانها.', returns: 'None' },
+        { name: 'seed', kind: 'function', sig: 'random.seed(a=None)', desc: 'تثبيت بذرة التوليد العشوائي لإعادة إنتاج نفس النتائج.', returns: 'None' }
+    ],
+    json: [
+        { name: 'loads', kind: 'function', sig: 'json.loads(s)', desc: 'تحويل نص JSON إلى قاموس أو قائمة بايثون.' },
+        { name: 'dumps', kind: 'function', sig: 'json.dumps(obj, indent=None) -> str', desc: 'تحويل كائن بايثون (مثل dict) إلى نص JSON.', returns: 'str' },
+        { name: 'load', kind: 'function', sig: 'json.load(fp)', desc: 'قراءة بيانات JSON من ملف مفتوح.' },
+        { name: 'dump', kind: 'function', sig: 'json.dump(obj, fp)', desc: 'كتابة كائن بايثون بصيغة JSON داخل ملف.', returns: 'None' }
+    ]
+};
+
+// ملء PYTHON_DOCS تلقائياً بجميع الميثودات أيضاً لدعم التلميح عند تمرير الفأرة
+Object.keys(PYTHON_TYPE_METHODS).forEach(typeName => {
+    PYTHON_TYPE_METHODS[typeName].forEach(m => {
+        if (!PYTHON_DOCS[m.name]) {
+            PYTHON_DOCS[m.name] = {
+                kind: m.kind,
+                fromTypeMember: true,
+                type: `${typeName}.${m.name}`,
+                sig: m.sig,
+                desc: m.desc
+            };
+        }
+    });
+});
+
+// استنتاج نوع التعبير البرمجي في بايثون لتحديد الميثودات الخاصة بكل كائن بدقة
+function hasTopLevelComma(inner) {
+    let depth = 0, inS = false, inD = false, esc = false;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (ch === "'" && !inD) inS = !inS;
+        else if (ch === '"' && !inS) inD = !inD;
+        else if (!inS && !inD) {
+            if ('([{'.includes(ch)) depth++;
+            else if (')]}'.includes(ch)) depth--;
+            else if (ch === ',' && depth === 0) return true;
+        }
+    }
+    return false;
+}
+
+function hasTopLevelColon(inner) {
+    let depth = 0, inS = false, inD = false, esc = false;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (ch === "'" && !inD) inS = !inS;
+        else if (ch === '"' && !inS) inD = !inD;
+        else if (!inS && !inD) {
+            if ('([{'.includes(ch)) depth++;
+            else if (')]}'.includes(ch)) depth--;
+            else if (ch === ':' && depth === 0) return true;
+        }
+    }
+    return false;
+}
+
+function splitTopLevelDots(expr) {
+    const parts = [];
+    let cur = '';
+    let depth = 0, inS = false, inD = false, esc = false;
+    for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (esc) { esc = false; cur += ch; continue; }
+        if (ch === '\\') { esc = true; cur += ch; continue; }
+        if (ch === "'" && !inD) inS = !inS;
+        else if (ch === '"' && !inS) inD = !inD;
+        else if (!inS && !inD) {
+            if ('([{'.includes(ch)) depth++;
+            else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+            else if (ch === '.' && depth === 0) {
+                parts.push(cur.trim());
+                cur = '';
+                continue;
+            }
+        }
+        cur += ch;
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
+}
+
+function extractUserClassesAndMethods(code) {
+    const classes = {};
+    const lines = (code || '').split('\n');
+    let activeClass = null;
+    let classIndent = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const indent = line.match(/^\s*/)[0].length;
+
+        const clsMatch = trimmed.match(/^class\s+([a-zA-Z_]\w*)/);
+        if (clsMatch) {
+            activeClass = clsMatch[1];
+            classIndent = indent;
+            if (!classes[activeClass]) classes[activeClass] = [];
+            continue;
+        }
+
+        if (activeClass) {
+            if (indent <= classIndent) {
+                activeClass = null;
+            } else {
+                const defMatch = trimmed.match(/^def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)/);
+                if (defMatch && !defMatch[1].startsWith('__')) {
+                    const params = defMatch[2].split(',').map(s => s.trim()).filter(s => s && s !== 'self');
+                    classes[activeClass].push({
+                        name: defMatch[1],
+                        kind: 'method',
+                        sig: `${activeClass}.${defMatch[1]}(${params.join(', ')})`,
+                        desc: `ميثود معرّف داخل الصنف ${activeClass}.`
+                    });
+                }
+            }
+        }
+    }
+    return classes;
+}
+
+function inferPythonType(codeUntilCursor, expr, depth = 0) {
+    if (!expr || depth > 4) return null;
+    const trimmed = expr.trim();
+    if (!trimmed) return null;
+
+    // سلاسل متصلة بالنقطة مثل "hi".strip().split()
+    const parts = splitTopLevelDots(trimmed);
+    if (parts.length > 1) {
+        let baseType = inferPythonType(codeUntilCursor, parts[0], depth + 1);
+        for (let i = 1; i < parts.length && baseType; i++) {
+            const seg = parts[i].replace(/\([\s\S]*\)$/, '').trim();
+            const methods = PYTHON_TYPE_METHODS[baseType];
+            if (!methods) { baseType = null; break; }
+            const m = methods.find(item => item.name === seg);
+            baseType = (m && m.returns && m.returns !== 'None') ? m.returns : null;
+        }
+        return baseType;
+    }
+
+    // 1. نصوص (Literals)
+    if (/^(?:f|r|b|fr|rf)?(['"])[\s\S]*\1$/i.test(trimmed)) return 'str';
+    if (/^\[[\s\S]*\]$/.test(trimmed)) return 'list';
+    if (/^\([\s\S]*\)$/.test(trimmed)) {
+        const inner = trimmed.slice(1, -1).trim();
+        if (inner === '' || hasTopLevelComma(inner)) return 'tuple';
+        return inferPythonType(codeUntilCursor, inner, depth + 1);
+    }
+    if (/^\{[\s\S]*\}$/.test(trimmed)) {
+        const inner = trimmed.slice(1, -1).trim();
+        if (inner === '' || hasTopLevelColon(inner)) return 'dict';
+        return 'set';
+    }
+    if (/^(True|False)$/.test(trimmed)) return 'bool';
+    if (/^-?\d+\.\d*$/.test(trimmed) || /^-?\.\d+$/.test(trimmed)) return 'float';
+    if (/^-?\d+$/.test(trimmed)) return 'int';
+
+    // 2. استدعاء دوال أو منشئات
+    const callMatch = trimmed.match(/^([a-zA-Z_]\w*)\s*\([\s\S]*\)$/);
+    if (callMatch) {
+        const fn = callMatch[1];
+        const fnReturnMap = {
+            str: 'str', input: 'str', repr: 'str', chr: 'str', hex: 'str', bin: 'str', oct: 'str', format: 'str', ascii: 'str',
+            list: 'list', sorted: 'list', dir: 'list',
+            dict: 'dict', vars: 'dict', globals: 'dict', locals: 'dict',
+            tuple: 'tuple', divmod: 'tuple',
+            set: 'set', frozenset: 'set',
+            int: 'int', len: 'int', ord: 'int', id: 'int', hash: 'int',
+            float: 'float',
+            bool: 'bool', isinstance: 'bool', issubclass: 'bool', callable: 'bool', hasattr: 'bool', all: 'bool', any: 'bool',
+            open: 'file'
+        };
+        if (fnReturnMap[fn]) return fnReturnMap[fn];
+        const userClasses = extractUserClassesAndMethods(codeUntilCursor);
+        if (userClasses[fn]) return `class:${fn}`;
+        return null;
+    }
+
+    // 3. أسماء الأنواع أو المكتبات مباشرة
+    if (PYTHON_TYPE_METHODS[trimmed]) return trimmed;
+
+    // 4. تتبع المتغيرات والاستيرادات والتعريفات داخل الكود حتى موضع المؤشر
+    if (/^[a-zA-Z_]\w*$/.test(trimmed)) {
+        const lines = (codeUntilCursor || '').split('\n');
+        let resolvedType = null;
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = stripPythonInlineComment(lines[i]).trim();
+            if (!line) continue;
+
+            // import math / import random as r
+            const impMatch = line.match(new RegExp(`^import\\s+(math|random|json)(?:\\s+as\\s+([a-zA-Z_]\\w*))?$`));
+            if (impMatch) {
+                const modName = impMatch[1];
+                const alias = impMatch[2] || modName;
+                if (alias === trimmed) resolvedType = modName;
+            }
+
+            // معاملات الدوال ذات التحديد النوعي def f(d: dict):
+            const defParamMatch = line.match(/^def\s+[a-zA-Z_]\w*\s*\(([^)]*)\)/);
+            if (defParamMatch) {
+                defParamMatch[1].split(',').forEach(p => {
+                    const pm = p.trim().match(/^([a-zA-Z_]\w*)\s*:\s*([a-zA-Z_]\w*)/);
+                    if (pm && pm[1] === trimmed && PYTHON_TYPE_METHODS[pm[2]]) {
+                        resolvedType = pm[2];
+                    }
+                });
+            }
+
+            // تعيين بنوع صريح var: dict = ...
+            const typedAssign = line.match(new RegExp(`^${trimmed}\\s*:\\s*(str|list|tuple|dict|set|int|float|bool)\\b(?:\\s*=\\s*(.+))?$`));
+            if (typedAssign) {
+                resolvedType = typedAssign[1];
+                continue;
+            }
+
+            // إسناد عادي var = expr
+            const assignMatch = line.match(new RegExp(`^${trimmed}\\s*=\\s*(.+)$`));
+            if (assignMatch && !line.startsWith('==')) {
+                const rhs = assignMatch[1].trim();
+                if (rhs !== trimmed) {
+                    const inferred = inferPythonType(lines.slice(0, i).join('\n'), rhs, depth + 1);
+                    if (inferred) resolvedType = inferred;
+                }
+            }
+        }
+        return resolvedType;
+    }
+
+    return null;
+}
+
+// استخراج سياق معامل النقطة '.' بدقة حتى مع كتابة أحرف بعد النقطة (مثل d.ge)
+function extractDotContext(lineUntilCur) {
+    const partialMatch = lineUntilCur.match(/([a-zA-Z_]\w*)$/);
+    const partial = partialMatch ? partialMatch[1] : '';
+    const beforePartial = lineUntilCur.slice(0, lineUntilCur.length - partial.length);
+    if (!/\.\s*$/.test(beforePartial)) return null;
+
+    const beforeDot = beforePartial.replace(/\.\s*$/, '');
+    // تجنب الظهور عند كتابة الأرقام العشرية مثل 3.14
+    if (/(?:^|[^\w.)\]}"'])\d+$/.test(beforeDot)) return null;
+
+    let i = beforeDot.length - 1;
+    let paren = 0, bracket = 0, brace = 0;
+    let inS = false, inD = false;
+
+    while (i >= 0) {
+        const ch = beforeDot[i];
+        const prev = i > 0 ? beforeDot[i - 1] : '';
+        if (inS) {
+            if (ch === "'" && prev !== '\\') inS = false;
+            i--;
+            continue;
+        }
+        if (inD) {
+            if (ch === '"' && prev !== '\\') inD = false;
+            i--;
+            continue;
+        }
+        if (ch === "'") { inS = true; i--; continue; }
+        if (ch === '"') { inD = true; i--; continue; }
+
+        if (ch === ')') { paren++; i--; continue; }
+        if (ch === '(') {
+            if (paren > 0) { paren--; i--; continue; }
+            break;
+        }
+        if (ch === ']') { bracket++; i--; continue; }
+        if (ch === '[') {
+            if (bracket > 0) { bracket--; i--; continue; }
+            break;
+        }
+        if (ch === '}') { brace++; i--; continue; }
+        if (ch === '{') {
+            if (brace > 0) { brace--; i--; continue; }
+            break;
+        }
+
+        if (paren === 0 && bracket === 0 && brace === 0) {
+            if (!/[a-zA-Z0-9_.]/.test(ch)) {
+                break;
+            }
+        }
+        i--;
+    }
+
+    const expr = beforeDot.slice(i + 1).trim();
+    if (!expr) return null;
+    return {
+        expr,
+        partial,
+        fromCh: lineUntilCur.length - partial.length
+    };
+}
+
+// إظهار كارت التلميحات الذكية للوظائف والميثودات والأخطاء عند تحريك الفأرة (Hover Card)
 function initHoverTooltips(cm) {
     if (!cm) return;
     let tooltip = document.getElementById('cm-python-hover-card');
@@ -3062,22 +4000,50 @@ function initHoverTooltips(cm) {
         }
 
         const word = token.string.trim().replace(/^[^\w]+|[^\w]+$/g, '');
-        if (!word || !PYTHON_DOCS[word]) {
+        if (!word) {
             tooltip.style.display = 'none';
             return;
         }
 
-        const info = PYTHON_DOCS[word];
+        let info = null;
+        // التحقق مما إذا كانت الكلمة ميثود بعد نقطة (مثل d.pop) لعرض توثيق النوع الصحيح
+        const lineText = cm.getLine(pos.line) || '';
+        const beforeWord = lineText.slice(0, token.start);
+        if (/\.\s*$/.test(beforeWord)) {
+            const ctx = extractDotContext(lineText.slice(0, token.end));
+            if (ctx) {
+                const codeUpToLine = cm.getRange({ line: 0, ch: 0 }, { line: pos.line, ch: token.end });
+                const objType = inferPythonType(codeUpToLine, ctx.expr);
+                if (objType && PYTHON_TYPE_METHODS[objType]) {
+                    const m = PYTHON_TYPE_METHODS[objType].find(item => item.name === word);
+                    if (m) {
+                        info = { type: `ميثود ${objType}`, sig: m.sig, desc: m.desc };
+                    }
+                }
+            }
+        }
+
+        if (!info && PYTHON_DOCS[word]) {
+            info = PYTHON_DOCS[word];
+        }
+
+        if (!info) {
+            tooltip.style.display = 'none';
+            return;
+        }
+
         tooltip.innerHTML = `
             <div class="tooltip-header">
                 <span class="tooltip-name">${word}</span>
                 <span class="tooltip-type">${info.type}</span>
             </div>
-            <div class="tooltip-sig"><code>${info.sig}</code></div>
-            <div class="tooltip-desc">${info.desc}</div>
+            <div class="tooltip-sig"><code></code></div>
+            <div class="tooltip-desc"></div>
         `;
+        tooltip.querySelector('.tooltip-sig code').textContent = info.sig;
+        tooltip.querySelector('.tooltip-desc').textContent = info.desc;
 
-        tooltip.style.left = `${e.pageX + 12}px`;
+        tooltip.style.left = `${Math.min(window.innerWidth - 390, e.pageX + 12)}px`;
         tooltip.style.top = `${e.pageY + 14}px`;
         tooltip.style.display = 'block';
     });
@@ -3367,60 +4333,243 @@ function smartBackspace(cm) {
     }
 }
 
-// تسجيل مزود الإكمال التلقائي الذكي لبايثون (اقتراح ميثودات بعد النقطة . واقتراح المتغيرات المعرفة مسبقاً)
+// تسجيل مزود الإكمال التلقائي الذكي لبايثون بأسلوب VS Code (الدوال المدمجة + ميثودات كل كائن + شرح الوظيفة)
+function createHintRenderItem(item) {
+    const kindLabels = {
+        method: { badge: 'm', cls: 'hint-kind-method' },
+        function: { badge: 'f', cls: 'hint-kind-func' },
+        class: { badge: 'C', cls: 'hint-kind-class' },
+        keyword: { badge: 'k', cls: 'hint-kind-kw' },
+        variable: { badge: 'v', cls: 'hint-kind-var' },
+        constant: { badge: 'c', cls: 'hint-kind-const' }
+    };
+    const meta = kindLabels[item.kind] || kindLabels.function;
+    return {
+        text: item.text,
+        displayText: item.text,
+        _meta: item,
+        render: function(el) {
+            const row = document.createElement('div');
+            row.className = 'cm-hint-row';
+
+            const left = document.createElement('div');
+            left.className = 'cm-hint-left';
+
+            const badge = document.createElement('span');
+            badge.className = `cm-hint-badge ${meta.cls}`;
+            badge.textContent = meta.badge;
+            left.appendChild(badge);
+
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'cm-hint-name';
+            nameSpan.textContent = item.text;
+            left.appendChild(nameSpan);
+
+            if (item.owner) {
+                const ownerSpan = document.createElement('span');
+                ownerSpan.className = 'cm-hint-owner';
+                ownerSpan.textContent = item.owner;
+                left.appendChild(ownerSpan);
+            }
+
+            row.appendChild(left);
+
+            if (item.desc) {
+                const descSpan = document.createElement('span');
+                descSpan.className = 'cm-hint-short-desc';
+                descSpan.setAttribute('dir', 'rtl');
+                descSpan.textContent = item.desc;
+                row.appendChild(descSpan);
+            }
+
+            el.appendChild(row);
+        }
+    };
+}
+
+function attachHintDocPanel(hintResult) {
+    const removeDocPanel = () => {
+        const old = document.getElementById('cm-hint-doc-panel');
+        if (old) old.remove();
+    };
+
+    if (!window.CodeMirror || !CodeMirror.on) return;
+
+    CodeMirror.on(hintResult, 'select', (completion, element) => {
+        const meta = completion && completion._meta;
+        if (!meta || (!meta.sig && !meta.desc)) {
+            removeDocPanel();
+            return;
+        }
+        let panel = document.getElementById('cm-hint-doc-panel');
+        if (!panel) {
+            panel = document.createElement('div');
+            panel.id = 'cm-hint-doc-panel';
+            panel.className = 'cm-hint-doc-panel';
+            document.body.appendChild(panel);
+        }
+        panel.innerHTML = `
+            <div class="hint-doc-header" dir="rtl">
+                <span class="hint-doc-title" dir="ltr"></span>
+                <span class="hint-doc-owner"></span>
+            </div>
+            ${meta.sig ? '<div class="hint-doc-sig" dir="ltr"><code></code></div>' : ''}
+            <div class="hint-doc-desc" dir="rtl"></div>
+        `;
+        panel.querySelector('.hint-doc-title').textContent = meta.text;
+        panel.querySelector('.hint-doc-owner').textContent = meta.owner || meta.kind || 'Python';
+        const sigEl = panel.querySelector('.hint-doc-sig code');
+        if (sigEl) sigEl.textContent = meta.sig;
+        panel.querySelector('.hint-doc-desc').textContent = meta.desc || '';
+
+        const ul = element && element.parentNode;
+        if (ul && ul.getBoundingClientRect) {
+            const rect = ul.getBoundingClientRect();
+            const panelW = 310;
+            const spaceRight = window.innerWidth - rect.right;
+            const spaceLeft = rect.left;
+            let left = rect.right + 6;
+            let top = rect.top;
+            if (spaceRight < panelW + 12 && spaceLeft >= panelW + 12) {
+                left = rect.left - panelW - 6;
+            } else if (spaceRight < panelW + 12) {
+                left = Math.max(8, Math.min(rect.left, window.innerWidth - panelW - 10));
+                top = rect.bottom + 6;
+            }
+            panel.style.left = `${left + window.scrollX}px`;
+            panel.style.top = `${Math.min(window.innerHeight - 130, top) + window.scrollY}px`;
+        }
+    });
+
+    CodeMirror.on(hintResult, 'close', removeDocPanel);
+}
+
 if (window.CodeMirror && CodeMirror.registerHelper) {
     CodeMirror.registerHelper("hint", "python", function(cm) {
         const cur = cm.getCursor();
-        const token = cm.getTokenAt(cur);
         const line = cm.getLine(cur.line);
         const lineUntilCur = line.slice(0, cur.ch);
+        const codeUntilCursor = cm.getRange({ line: 0, ch: 0 }, cur);
 
-        const ALL_PYTHON_METHODS = [
-            'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'index', 'count', 'sort', 'reverse', 'copy',
-            'split', 'join', 'replace', 'strip', 'lstrip', 'rstrip', 'lower', 'upper', 'capitalize', 'title',
-            'startswith', 'endswith', 'find', 'isdigit', 'isalpha', 'isalnum', 'format',
-            'get', 'keys', 'values', 'items', 'update', 'setdefault',
-            'add', 'discard', 'union', 'intersection', 'difference'
-        ];
+        // 1. الإكمال بعد علامة النقطة '.' (عرض ميثودات الكائن الخاص بالمتغير أو النوع فقط + وظيفتها)
+        const dotCtx = extractDotContext(lineUntilCur);
+        if (dotCtx) {
+            const objType = inferPythonType(codeUntilCursor, dotCtx.expr);
+            const partialLower = (dotCtx.partial || '').toLowerCase();
+            let rawItems = [];
 
-        // التحقق مما إذا كان المستخدم يكتب بعد علامة النقطة '.'
-        const isAfterDot = lineUntilCur.trim().endsWith('.') || (token.string === '.');
-        if (isAfterDot) {
-            const chBefore = (token.string === '.') ? token.end : cur.ch;
-            return {
-                list: ALL_PYTHON_METHODS,
-                from: { line: cur.line, ch: chBefore },
+            if (objType && objType.startsWith('class:')) {
+                const clsName = objType.slice(6);
+                const userClasses = extractUserClassesAndMethods(cm.getValue());
+                const clsMethods = userClasses[clsName] || [];
+                rawItems = clsMethods.map(m => ({
+                    text: m.name,
+                    kind: m.kind || 'method',
+                    owner: clsName,
+                    sig: m.sig,
+                    desc: m.desc
+                }));
+            } else if (objType && PYTHON_TYPE_METHODS[objType]) {
+                rawItems = PYTHON_TYPE_METHODS[objType].map(m => ({
+                    text: m.name,
+                    kind: m.kind || 'method',
+                    owner: objType,
+                    sig: m.sig,
+                    desc: m.desc
+                }));
+            } else {
+                // في حال عدم إمكانية تحديد نوع المتغير مسبقاً، نعرض الميثودات الشائعة موضحاً بجانب كل منها نوع الكائن التابع له
+                const seen = new Set();
+                ['list', 'str', 'dict', 'set', 'tuple'].forEach(t => {
+                    PYTHON_TYPE_METHODS[t].forEach(m => {
+                        const key = `${t}.${m.name}`;
+                        if (!seen.has(key)) {
+                            seen.add(key);
+                            rawItems.push({
+                                text: m.name,
+                                kind: m.kind || 'method',
+                                owner: t,
+                                sig: m.sig,
+                                desc: m.desc
+                            });
+                        }
+                    });
+                });
+            }
+
+            const filtered = partialLower
+                ? rawItems.filter(it => it.text.toLowerCase().startsWith(partialLower))
+                : rawItems;
+
+            const result = {
+                list: filtered.map(createHintRenderItem),
+                from: { line: cur.line, ch: dotCtx.fromCh },
                 to: { line: cur.line, ch: cur.ch }
             };
+            attachHintDocPanel(result);
+            return result;
         }
 
-        // اقتراح المتغيرات المعرفة في المستند + الكلمات والدوال الأساسية
-        const word = (token.string || '').replace(/^[^\w]+/, '');
+        // 2. اقتراح المتغيرات المعرفة + جميع الدوال المدمجة في بايثون + الكلمات المفتاحية مع وظيفتها
+        const identMatch = lineUntilCur.match(/([a-zA-Z_]\w*)$/);
+        const word = identMatch ? identMatch[1] : '';
+        const wordStartCh = identMatch ? cur.ch - word.length : cur.ch;
+
         const code = cm.getValue();
         const customIdentifiers = new Set();
-        const varRegex = /(?:def\s+([a-zA-Z_]\w*)|class\s+([a-zA-Z_]\w*)|for\s+([a-zA-Z_]\w*)|(?:^|\n)\s*([a-zA-Z_]\w*)\s*=)/g;
+        const varRegex = /(?:def\s+([a-zA-Z_]\w*)|class\s+([a-zA-Z_]\w*)|for\s+([a-zA-Z_]\w*)|import\s+([a-zA-Z_]\w*)|(?:^|\n)\s*([a-zA-Z_]\w*)(?:\s*:\s*\w+)?\s*=)/g;
         let match;
         while ((match = varRegex.exec(code)) !== null) {
-            const id = match[1] || match[2] || match[3] || match[4];
-            if (id && id.length > 1) {
+            const id = match[1] || match[2] || match[3] || match[4] || match[5];
+            if (id && id.length > 0 && !PYTHON_DOCS[id]) {
                 customIdentifiers.add(id);
             }
         }
 
-        const builtins = [
-            'print', 'input', 'len', 'range', 'int', 'float', 'str', 'bool', 'list', 'dict', 'set', 'tuple',
-            'sum', 'max', 'min', 'abs', 'round', 'sorted', 'enumerate', 'zip', 'map', 'filter', 'open', 'type',
-            'True', 'False', 'None', 'def', 'return', 'if', 'elif', 'else', 'for', 'while', 'in', 'is', 'not', 'and', 'or', 'import', 'from'
-        ];
+        const items = [];
+        customIdentifiers.forEach(id => {
+            const inferred = inferPythonType(codeUntilCursor, id);
+            items.push({
+                text: id,
+                kind: 'variable',
+                owner: inferred ? inferred.replace(/^class:/, '') : 'متغير',
+                sig: inferred ? `${id}: ${inferred.replace(/^class:/, '')}` : id,
+                desc: 'معرّف مسبقاً في الكود الحالي.'
+            });
+        });
 
-        const allSuggestions = Array.from(new Set([...customIdentifiers, ...builtins]));
-        const filtered = word ? allSuggestions.filter(item => item.toLowerCase().startsWith(word.toLowerCase()) && item !== word) : allSuggestions;
+        Object.keys(PYTHON_DOCS).forEach(name => {
+            const doc = PYTHON_DOCS[name];
+            // عدم خلط ميثودات النقطة أو دوال الوحدات في الإكمال العام
+            if (doc.kind === 'method' || doc.fromTypeMember) return;
+            items.push({
+                text: name,
+                kind: doc.kind || 'function',
+                owner: doc.kind === 'keyword' ? 'keyword' : 'built-in',
+                sig: doc.sig,
+                desc: doc.desc
+            });
+        });
 
-        return {
-            list: filtered,
-            from: { line: cur.line, ch: token.string ? token.start : cur.ch },
+        const wordLower = word.toLowerCase();
+        const filtered = wordLower
+            ? items.filter(it => it.text.toLowerCase().startsWith(wordLower))
+            : items;
+
+        // ترتيب ذكي: المطابقة الأقرب أولاً ثم الدوال المدمجة والمتغيرات
+        filtered.sort((a, b) => {
+            if (a.kind === 'variable' && b.kind !== 'variable') return -1;
+            if (b.kind === 'variable' && a.kind !== 'variable') return 1;
+            return a.text.localeCompare(b.text);
+        });
+
+        const result = {
+            list: filtered.map(createHintRenderItem),
+            from: { line: cur.line, ch: wordStartCh },
             to: { line: cur.line, ch: cur.ch }
         };
+        attachHintDocPanel(result);
+        return result;
     });
 }
 
@@ -3512,6 +4661,7 @@ function initSandboxCodeMirror() {
     const bracketPairs = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'" };
     sandboxCM.on('beforeChange', (cm, change) => {
         if (
+            isTouchDevice &&
             change.origin === '+input' &&
             change.text &&
             change.text.length === 1 &&
@@ -3678,16 +4828,21 @@ function initSandboxCodeMirror() {
         updateCursorStatus();
     });
 
-    // تشغيل الإكمال التلقائي الذكي عند كتابة نقطة أو حروف المتغيرات (على الكمبيوتر بشكل سلس دون إرباك لمس الموبايل)
+    // تشغيل الإكمال التلقائي الذكي عند كتابة نقطة أو حروف الدوال والمتغيرات (مع تجاهل التعليقات والنصوص والأرقام العشرية)
     sandboxCM.on('inputRead', (cm, change) => {
         if (change.origin === '+input' && change.text && change.text[0]) {
             const text = change.text[0];
             if (text === '.' || (!isTouchDevice && /^[a-zA-Z_]$/.test(text))) {
                 setTimeout(() => {
-                    if (!cm.state.completionActive) {
+                    const cur = cm.getCursor();
+                    const tok = cm.getTokenAt(cur);
+                    if (tok && (tok.type === 'comment' || tok.type === 'string')) return;
+                    const lineUntilCur = cm.getLine(cur.line).slice(0, cur.ch);
+                    if (text === '.' && /(?:^|[^\w.)\]}"'])\d+\.$/.test(lineUntilCur)) return;
+                    if (text === '.' || !cm.state.completionActive) {
                         cm.showHint({ completeSingle: false });
                     }
-                }, 60);
+                }, 50);
             }
         }
     });
@@ -3993,10 +5148,7 @@ if (sandboxRunBtn && sandboxCodeEditor && sandboxTerminalOutput) {
         try {
             await runPythonSmart(code, sandboxTerminalOutput, sandboxRunBtn, origHtml);
         } catch (err) {
-            const errSpan = document.createElement('span');
-            errSpan.className = 'term-error';
-            errSpan.textContent = `❌ ${err.toString()}`;
-            sandboxTerminalOutput.appendChild(errSpan);
+            renderTerminalError(sandboxTerminalOutput, err, code);
         } finally {
             sandboxRunBtn.innerHTML = origHtml;
         }
@@ -4049,15 +5201,62 @@ if (downloadInfographicBtn) {
 const heroLitePlayer = document.getElementById('hero-lite-player');
 if (heroLitePlayer) {
     const videoId = heroLitePlayer.getAttribute('data-video-id') || 'yPfdOEcOVS4';
+    const playlistId = heroLitePlayer.getAttribute('data-playlist-id') || 'PLbpQ4L8JuH6Kdc4j_1gKk2o-WWd0lCqpA';
+    const embedQuery = `list=${playlistId}&enablejsapi=1&rel=0`;
+    const playlistCard = document.getElementById('hero-playlist-card');
+    const playlistCardClose = document.getElementById('hero-playlist-card-close');
+    const playlistCardLink = document.getElementById('hero-playlist-card-link');
+    const playlistCtaBtn = document.getElementById('hero-playlist-cta');
     let ghostIframe = null;
     let isGhostLoaded = false;
+
+    const showPlaylistCard = (visible) => {
+        heroLitePlayer.classList.toggle('is-ended', visible);
+        if (playlistCard) playlistCard.setAttribute('aria-hidden', visible ? 'false' : 'true');
+    };
+
+    if (playlistCardClose) {
+        playlistCardClose.addEventListener('click', (e) => {
+            e.stopPropagation();
+            showPlaylistCard(false);
+        });
+    }
+
+    const trackPlaylistNav = (source) => {
+        if (typeof window.trackCampaignEvent === 'function') {
+            window.trackCampaignEvent('open_python_playlist', { source, playlist_id: playlistId });
+        }
+    };
+
+    if (playlistCardLink) {
+        playlistCardLink.addEventListener('click', (e) => {
+            e.stopPropagation();
+            trackPlaylistNav('hero_end_card');
+        });
+    }
+    if (playlistCtaBtn) {
+        playlistCtaBtn.addEventListener('click', () => trackPlaylistNav('hero_below_button'));
+    }
+
+    window.addEventListener('message', (event) => {
+        if (!ghostIframe || event.source !== ghostIframe.contentWindow) return;
+        let payload = event.data;
+        if (typeof payload === 'string') {
+            try { payload = JSON.parse(payload); } catch { return; }
+        }
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.event === 'onStateChange') {
+            if (payload.info === 0) showPlaylistCard(true);
+            else if (payload.info === 1) showPlaylistCard(false);
+        }
+    });
 
     // Silent background pre-buffering while visitor reads the title & intro
     const initGhostIframe = () => {
         if (ghostIframe) return;
         ghostIframe = document.createElement('iframe');
         ghostIframe.className = 'ghost-iframe';
-        ghostIframe.setAttribute('src', `https://www.youtube.com/embed/${videoId}?enablejsapi=1&rel=0`);
+        ghostIframe.setAttribute('src', `https://www.youtube.com/embed/${videoId}?${embedQuery}`);
         ghostIframe.setAttribute('title', 'شيفرة - تعلم لغة بايثون');
         ghostIframe.setAttribute('frameborder', '0');
         ghostIframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
@@ -4065,6 +5264,9 @@ if (heroLitePlayer) {
         ghostIframe.setAttribute('allowfullscreen', 'true');
         ghostIframe.onload = () => {
             isGhostLoaded = true;
+            try {
+                ghostIframe.contentWindow.postMessage('{"event":"listening","id":"hero-yt-player"}', '*');
+            } catch (e) {}
         };
         heroLitePlayer.appendChild(ghostIframe);
     };
@@ -4080,8 +5282,10 @@ if (heroLitePlayer) {
     heroLitePlayer.addEventListener('pointerenter', initGhostIframe, { once: true });
     heroLitePlayer.addEventListener('touchstart', initGhostIframe, { once: true, passive: true });
 
-    heroLitePlayer.addEventListener('click', () => {
+    heroLitePlayer.addEventListener('click', (e) => {
+        if (e.target.closest('.hero-playlist-card')) return;
         heroLitePlayer.classList.add('is-active');
+        showPlaylistCard(false);
 
         if (typeof window.trackCampaignEvent === 'function') {
             window.trackCampaignEvent('play_hero_video', { video_id: videoId });
@@ -4094,11 +5298,11 @@ if (heroLitePlayer) {
             } catch (e) {}
         } else if (ghostIframe) {
             // If still loading, force autoplay URL
-            ghostIframe.src = `https://www.youtube.com/embed/${videoId}?autoplay=1&enablejsapi=1&rel=0`;
+            ghostIframe.src = `https://www.youtube.com/embed/${videoId}?autoplay=1&${embedQuery}`;
         } else {
             // Fallback
             initGhostIframe();
-            ghostIframe.src = `https://www.youtube.com/embed/${videoId}?autoplay=1&enablejsapi=1&rel=0`;
+            ghostIframe.src = `https://www.youtube.com/embed/${videoId}?autoplay=1&${embedQuery}`;
         }
     });
 
